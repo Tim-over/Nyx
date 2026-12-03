@@ -1,0 +1,923 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Nyx</title>
+<style>
+  /* ---------- Thème (les couleurs sont remplacées par la config) ---------- */
+  :root {
+    --accent: #ff2e63;
+    --bg: #12121a;
+    --bg-2: #1a1a25;
+    --bg-3: #242432;
+    --text: #e8e8f0;
+    --muted: #8a8aa0;
+    --border: #2c2c3c;
+    --radius: 8px;
+  }
+  :root.light {
+    --bg: #eceef3; --bg-2: #ffffff; --bg-3: #e2e5ec;
+    --text: #1b1b24; --muted: #6b6b80; --border: #d4d7e0;
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; height: 100%; overflow: hidden;
+    background: var(--bg); color: var(--text);
+    font: 13px "Segoe UI", system-ui, sans-serif;
+    user-select: none;
+  }
+  button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; }
+  button:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+
+  /* ---------- Barre latérale ---------- */
+  #sidebar {
+    position: fixed; left: 0; top: 0; bottom: 0; width: 56px;
+    background: var(--bg); border-right: 1px solid var(--border);
+    display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 10px 0;
+  }
+  #logo { width: 30px; height: 30px; margin-bottom: 8px; }
+  .side-btn {
+    width: 40px; height: 40px; border-radius: 10px; display: grid; place-items: center;
+    position: relative; color: var(--muted); transition: background .15s, color .15s;
+  }
+  .side-btn:hover { background: var(--bg-3); color: var(--text); }
+  .side-btn.active { color: var(--accent); }
+  .side-btn.active::before {
+    content: ""; position: absolute; left: -8px; top: 10px; bottom: 10px; width: 3px;
+    border-radius: 3px; background: var(--accent);
+  }
+  .side-btn img { width: 22px; height: 22px; border-radius: 5px; }
+  .side-btn.add { border: 1.5px dashed var(--border); width: 36px; height: 36px; }
+  .side-btn.add:hover { border-color: var(--accent); color: var(--accent); }
+  .side-btn svg { width: 20px; height: 20px; }
+  .side-sep { width: 28px; height: 1px; background: var(--border); margin: 4px 0; }
+  .spacer { flex: 1; }
+
+  /* ---------- Barre d'onglets ---------- */
+  #tabbar {
+    position: fixed; left: 56px; right: 0; top: 0; height: 40px;
+    display: flex; align-items: flex-end; padding: 0 0 0 8px; gap: 2px;
+    background: var(--bg);
+  }
+  /* Espace vide de la barre d'onglets : sert de barre de titre (glisser = déplacer) */
+  #drag-space { flex: 1; align-self: stretch; min-width: 40px; }
+
+  /* Boutons de fenêtre façon Windows 11 */
+  #win-controls { display: flex; align-self: flex-start; height: 40px; flex: none; }
+  #win-controls button { width: 46px; height: 40px; display: grid; place-items: center; color: var(--text); }
+  #win-controls button:hover { background: var(--bg-3); }
+  #win-controls #win-close:hover { background: #e81123; color: #fff; }
+  #win-controls svg { width: 11px; height: 11px; stroke-width: 1.3; stroke-linecap: square; stroke-linejoin: miter; }
+  body:not(.maximized) #win-restore, body.maximized #win-max { display: none; }
+
+  /* Bords de redimensionnement (invisibles), absents quand la fenêtre est agrandie */
+  .rz { position: fixed; z-index: 50; }
+  .rz.n { top: 0; left: 8px; right: 8px; height: 4px; cursor: ns-resize; }
+  .rz.s { bottom: 0; left: 8px; right: 8px; height: 5px; cursor: ns-resize; }
+  .rz.w { left: 0; top: 8px; bottom: 8px; width: 4px; cursor: ew-resize; }
+  .rz.e { right: 0; top: 8px; bottom: 8px; width: 5px; cursor: ew-resize; }
+  .rz.nw { left: 0; top: 0; width: 8px; height: 8px; cursor: nwse-resize; }
+  .rz.ne { right: 0; top: 0; width: 8px; height: 8px; cursor: nesw-resize; }
+  .rz.sw { left: 0; bottom: 0; width: 8px; height: 8px; cursor: nesw-resize; }
+  .rz.se { right: 0; bottom: 0; width: 10px; height: 10px; cursor: nwse-resize; }
+  body.maximized .rz { display: none; }
+  #tabs { display: flex; gap: 2px; min-width: 0; flex: 0 1 auto; overflow: hidden; height: 34px; }
+  .tab {
+    display: flex; align-items: center; gap: 8px; height: 34px; padding: 0 8px 0 12px;
+    min-width: 40px; width: 200px; flex: 0 1 200px;
+    border-radius: var(--radius) var(--radius) 0 0; color: var(--muted); cursor: default;
+    position: relative;
+  }
+  .tab:hover { background: var(--bg-3); color: var(--text); }
+  .tab.active { background: var(--bg-2); color: var(--text); }
+  .tab.active::after {
+    content: ""; position: absolute; left: 10px; right: 10px; top: 0; height: 2px;
+    background: var(--accent); border-radius: 0 0 2px 2px;
+  }
+  .tab.private.active::after { background: #9b5cff; }
+  .tab.sleeping { opacity: .55; font-style: italic; }
+  .tab.dragging { opacity: .4; }
+  .tab img, .tab .spinner { width: 16px; height: 16px; flex: none; }
+  .tab .title { flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .tab .close { width: 20px; height: 20px; border-radius: 5px; display: grid; place-items: center; opacity: 0; flex: none; }
+  .tab:hover .close, .tab.active .close { opacity: .8; }
+  .tab .close:hover { background: var(--border); opacity: 1; }
+  .tab .close svg { width: 12px; height: 12px; }
+  .spinner { border: 2px solid var(--border); border-top-color: var(--accent); border-radius: 50%; animation: spin .8s linear infinite; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  #new-tab { width: 30px; height: 30px; margin-bottom: 2px; border-radius: 8px; display: grid; place-items: center; color: var(--muted); flex: none; }
+  #new-tab:hover { background: var(--bg-3); color: var(--text); }
+
+  /* ---------- Barre d'outils ---------- */
+  #toolbar {
+    position: fixed; left: 56px; right: 0; top: 40px; height: 44px;
+    display: flex; align-items: center; gap: 4px; padding: 0 10px;
+    background: var(--bg-2); border-bottom: 1px solid var(--border);
+  }
+  .tool { width: 32px; height: 32px; border-radius: 8px; display: grid; place-items: center; color: var(--muted); flex: none; }
+  .tool:hover { background: var(--bg-3); color: var(--text); }
+  .tool.on { color: var(--accent); }
+  .tool.on svg { fill: var(--accent); }
+  #shield { color: #2ee59d; }
+  /* Bouton Téléchargements : anneau de progression + pastille « nouveau » */
+  #dl-btn { position: relative; }
+  #dl-ring { position: absolute; inset: 3px; width: 26px; height: 26px; transform: rotate(-90deg); pointer-events: none; }
+  #dl-ring circle { fill: none; stroke-width: 2.4; }
+  #dl-ring .track { stroke: var(--border); }
+  #dl-ring .value { stroke: var(--accent); stroke-linecap: round; transition: stroke-dashoffset .3s; }
+  #dl-btn.spin #dl-ring { animation: dlspin 1s linear infinite; }
+  @keyframes dlspin { from { transform: rotate(-90deg); } to { transform: rotate(270deg); } }
+  #dl-btn.active > svg:first-child { color: var(--accent); width: 13px; height: 13px; }
+  #dl-badge { position: absolute; top: 3px; right: 3px; min-width: 15px; height: 15px; padding: 0 4px; border-radius: 8px;
+    background: var(--accent); color: #fff; font-size: 10px; font-weight: 700; line-height: 15px; text-align: center; }
+  #address-wrap {
+    flex: 1; display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 12px; margin: 0 6px;
+    background: var(--bg); border: 1px solid var(--border); border-radius: 16px;
+  }
+  #address-wrap:focus-within { border-color: var(--accent); }
+  #address-wrap .lock { color: var(--muted); width: 14px; height: 14px; flex: none; }
+  #address { flex: 1; min-width: 0; border: 0; outline: 0; background: none; color: var(--text); font: inherit; font-size: 14px; user-select: text; }
+  #address::placeholder { color: var(--muted); }
+  #zoom-badge { font-size: 11px; color: var(--muted); padding: 2px 6px; border-radius: 6px; background: var(--bg-3); cursor: pointer; }
+  #private-badge { font-size: 11px; color: #fff; background: #9b5cff; padding: 2px 8px; border-radius: 6px; }
+  .hidden { display: none !important; }
+
+  /* ---------- Panneaux latéraux ---------- */
+  /* Barre de favoris (sous la barre d'outils) */
+  #bmbar {
+    position: fixed; left: 56px; right: 0; top: 84px; height: 30px;
+    display: flex; align-items: center; gap: 2px; padding: 0 8px; overflow: hidden;
+    background: var(--bg-2); border-bottom: 1px solid var(--border);
+  }
+  #bm-items { display: flex; gap: 2px; flex: 1; min-width: 0; overflow: hidden; }
+  .bm { display: flex; align-items: center; gap: 6px; height: 24px; padding: 0 8px; max-width: 170px; flex: none;
+    border-radius: 6px; color: var(--text); font-size: 12px; white-space: nowrap; }
+  .bm:hover { background: var(--bg-3); }
+  .bm img { width: 14px; height: 14px; flex: none; }
+  .bm span { overflow: hidden; text-overflow: ellipsis; }
+  #bm-more { flex: none; height: 24px; padding: 0 8px; border-radius: 6px; color: var(--muted); font-size: 12px; }
+  #bm-more:hover { background: var(--bg-3); color: var(--text); }
+  #bm-empty { color: var(--muted); font-size: 12px; padding: 0 6px; }
+  body.no-bmbar #bmbar { display: none; }
+  body.bmbar #panel { top: 114px; }
+  body.bmbar #loadbar { top: 112px; }
+
+  /* Outils de développement ancrés à droite : en-tête + poignée (la page DevTools est posée dessous) */
+  #dock { position: fixed; top: 84px; right: 5px; bottom: 5px; width: 480px; background: var(--bg-2);
+    border-left: 1px solid var(--border); display: flex; flex-direction: column; }
+  body.maximized #dock { right: 0; bottom: 0; }
+  body.bmbar #dock { top: 114px; }
+  #dock header { height: 30px; display: flex; align-items: center; gap: 6px; padding: 0 4px 0 12px; font-size: 12px; color: var(--muted);
+    border-bottom: 1px solid var(--border); }
+  #dock header b { color: var(--text); font-weight: 600; }
+  #dock header .grow { flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  #dock header button { width: 26px; height: 26px; border-radius: 6px; display: grid; place-items: center; color: var(--muted); }
+  #dock header button:hover { background: var(--bg-3); color: var(--text); }
+  #dock-handle { position: absolute; left: -6px; top: 0; bottom: 0; width: 8px; cursor: ew-resize; }
+  #dock-handle:hover, #dock-handle.drag { background: color-mix(in srgb, var(--accent) 45%, transparent); }
+
+  #panel {
+    position: fixed; left: 56px; top: 84px; bottom: 0; width: 340px;
+    background: var(--bg-2); border-right: 1px solid var(--border);
+    display: flex; flex-direction: column;
+  }
+  #panel-handle { position: absolute; right: -3px; top: 0; bottom: 0; width: 8px; cursor: ew-resize; z-index: 2; }
+  #panel-handle:hover, #panel-handle.drag { background: color-mix(in srgb, var(--accent) 45%, transparent); }
+  #panel.web .body { display: none; }
+  #panel header { display: flex; align-items: center; justify-content: space-between; gap: 8px; height: 52px; padding: 0 10px 0 16px; border-bottom: 1px solid var(--border); }
+  #panel header .head-txt { min-width: 0; flex: 1; }
+  #panel-sub { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  #web-tools { display: flex; align-items: center; gap: 0; flex: none; }
+  #web-tools .tool { width: 28px; height: 28px; }
+  #web-tools select { max-width: 130px; padding: 5px 6px; border-radius: 7px; border: 1px solid var(--border); background: var(--bg); color: var(--text); font: inherit; }
+  .themes { display: grid; grid-template-columns: repeat(2, 1fr); gap: 8px; }
+  .theme-card { padding: 0; border-radius: 10px; overflow: hidden; border: 2px solid var(--border); text-align: left; }
+  .theme-card.sel { border-color: var(--accent); }
+  .theme-card .prev { display: flex; height: 46px; }
+  .theme-card .prev i { display: block; }
+  .theme-card .name { display: block; padding: 5px 8px; font-size: 12px; background: var(--bg); }
+  #panel h2 { margin: 0; font-size: 15px; font-weight: 600; }
+  #panel .body { flex: 1; overflow-y: auto; padding: 10px 10px 16px; user-select: text; }
+  .search { width: 100%; margin: 0 0 8px; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--border); background: var(--bg); color: var(--text); font: inherit; }
+  .item { display: flex; align-items: center; gap: 10px; padding: 7px 8px; border-radius: 8px; cursor: pointer; }
+  .item:hover { background: var(--bg-3); }
+  .item img { width: 16px; height: 16px; flex: none; }
+  .item .txt { flex: 1; min-width: 0; }
+  .item .t { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .item .u { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .item .del { opacity: 0; color: var(--muted); }
+  .item:hover .del { opacity: 1; }
+  .day { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 14px 8px 4px; }
+  .empty { color: var(--muted); text-align: center; padding: 30px 10px; }
+
+  /* Réglages */
+  .field { margin: 12px 6px; }
+  .field > label, .field > .label { display: block; font-weight: 600; margin-bottom: 6px; }
+  .field small { display: block; color: var(--muted); margin-top: 4px; }
+  .field input[type=text], .field input[type=number], .field select, .field textarea {
+    width: 100%; padding: 7px 9px; border-radius: 7px; border: 1px solid var(--border);
+    background: var(--bg); color: var(--text); font: inherit;
+  }
+  .field textarea { min-height: 60px; resize: vertical; }
+  .check { display: flex; align-items: center; gap: 8px; margin: 10px 6px; cursor: pointer; }
+  .swatches { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+  .swatch { width: 24px; height: 24px; border-radius: 50%; border: 2px solid transparent; }
+  .swatch.sel { border-color: var(--text); }
+  .row-edit { display: flex; gap: 4px; margin-bottom: 4px; }
+  .row-edit input { flex: 1; min-width: 0; }
+  .row-edit input:first-child { flex: 0 0 90px; }
+  .btn { padding: 7px 12px; border-radius: 7px; background: var(--bg-3); }
+  .btn:hover { filter: brightness(1.15); }
+  .btn.primary { background: var(--accent); color: #fff; font-weight: 600; }
+  .actions { display: flex; gap: 6px; flex-wrap: wrap; margin: 16px 6px; }
+
+  /* Notification */
+  /* =================== Animations (« navigateur vivant ») =================== */
+  /* Barre de chargement sous la barre d'outils */
+  #loadbar { position: fixed; left: 56px; right: 0; top: 82px; height: 2px; z-index: 5; overflow: hidden; pointer-events: none;
+    opacity: 0; transition: opacity .3s; }
+  #loadbar.on { opacity: 1; }
+  #loadbar i { position: absolute; top: 0; bottom: 0; width: 40%; border-radius: 2px;
+    background: linear-gradient(90deg, transparent, var(--accent), transparent); animation: loadslide 1.1s ease-in-out infinite; }
+  @keyframes loadslide { from { left: -40%; } to { left: 100%; } }
+
+  /* Onglets : apparition, indicateur lumineux */
+  .tab { transition: background .15s, color .15s; }
+  .tab.new { animation: tabIn .28s cubic-bezier(.2,.8,.3,1.2); }
+  @keyframes tabIn { from { opacity: 0; transform: translateY(8px) scaleX(.85); } }
+  .tab.active::after { box-shadow: 0 0 10px var(--accent); }
+  .tab .close { transition: opacity .15s, background .15s, transform .15s; }
+  .tab .close:hover { transform: rotate(90deg); }
+
+  /* Barre latérale : survol, sélection, logo */
+  .side-btn { transition: background .15s, color .15s, transform .18s cubic-bezier(.2,.8,.3,1.4); }
+  .side-btn:hover { transform: scale(1.08); }
+  .side-btn:active { transform: scale(.92); }
+  .side-btn.active { background: color-mix(in srgb, var(--accent) 14%, transparent); }
+  .side-btn.active::before { box-shadow: 0 0 8px var(--accent); }
+  .side-btn img { transition: filter .2s; }
+  #logo { transition: transform .6s cubic-bezier(.2,.8,.3,1.3); cursor: grab; }
+  #logo:hover { transform: rotate(180deg) scale(1.08); }
+
+  /* Boutons : effet d'appui */
+  .tool, #new-tab, .btn, #win-controls button { transition: background .15s, color .15s, transform .12s; }
+  .tool:active, #new-tab:active, .btn:active { transform: scale(.88); }
+  #new-tab:hover svg { transform: rotate(90deg); }
+  #new-tab svg { transition: transform .25s; }
+  #star.on svg { animation: starPop .35s cubic-bezier(.2,.8,.3,1.6); }
+  @keyframes starPop { 50% { transform: scale(1.35) rotate(15deg); } }
+
+  /* Barre d'adresse : halo à la saisie */
+  #address-wrap { transition: border-color .2s, box-shadow .2s; }
+  #address-wrap:focus-within { box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent); }
+
+  /* Panneaux : glissement à l'ouverture */
+  #panel:not(.hidden) { animation: panelIn .22s cubic-bezier(.2,.8,.3,1); }
+  @keyframes panelIn { from { opacity: 0; transform: translateX(-14px); } }
+  #panel .item { transition: background .12s, transform .12s; }
+  #panel .item:hover { transform: translateX(2px); }
+
+  /* Barre de favoris */
+  .bm { transition: background .12s, transform .12s; }
+  .bm:hover { transform: translateY(-1px); }
+
+  @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
+
+  #toast {
+    position: fixed; right: 16px; bottom: 16px; max-width: 360px; padding: 10px 14px;
+    background: var(--bg-3); border-left: 3px solid var(--accent); border-radius: 8px;
+    box-shadow: 0 6px 24px rgba(0,0,0,.35); opacity: 0; transform: translateY(8px);
+    transition: opacity .2s, transform .2s; pointer-events: none;
+  }
+  #toast.show { opacity: 1; transform: none; }
+</style>
+</head>
+<body>
+
+<!-- Barre latérale : logo, raccourcis de sites, panneaux -->
+<nav id="sidebar" aria-label="Barre latérale">
+  <svg id="logo" viewBox="0 0 32 32" aria-hidden="true" style="stroke:none">
+    <path d="M16 2 L30 16 L16 30 L2 16 Z" fill="var(--accent)"/>
+    <path d="M16 10 L22 16 L16 22 L10 16 Z" fill="var(--bg)"/>
+  </svg>
+  <div id="side-shortcuts" style="display:flex;flex-direction:column;gap:6px;align-items:center"></div>
+  <div class="side-sep"></div>
+  <button class="side-btn" data-panel="music" id="music-btn" title="Musique (Ctrl+Maj+M)" aria-label="Musique">
+    <svg viewBox="0 0 24 24"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
+  </button>
+  <div id="side-panels" style="display:flex;flex-direction:column;gap:6px;align-items:center"></div>
+  <button class="side-btn add" id="side-add" title="Ajouter un site (raccourci ou panneau web)" aria-label="Ajouter un site">
+    <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+  </button>
+  <div class="side-sep"></div>
+  <button class="side-btn" data-panel="bookmarks" title="Favoris (Ctrl+Maj+O)" aria-label="Favoris">
+    <svg viewBox="0 0 24 24"><path d="M6 3h12v18l-6-4-6 4z"/></svg>
+  </button>
+  <button class="side-btn" data-panel="history" title="Historique (Ctrl+H)" aria-label="Historique">
+    <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+  </button>
+  <div class="spacer"></div>
+  <button class="side-btn" data-panel="settings" title="Réglages" aria-label="Réglages">
+    <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>
+  </button>
+</nav>
+
+<!-- Onglets -->
+<div id="tabbar">
+  <div id="tabs" role="tablist"></div>
+  <button id="new-tab" title="Nouvel onglet (Ctrl+T)" aria-label="Nouvel onglet">
+    <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
+  </button>
+  <div id="drag-space"></div>
+  <div id="win-controls">
+    <button id="win-min" title="Réduire" aria-label="Réduire"><svg viewBox="0 0 12 12"><path d="M1 6h10"/></svg></button>
+    <button id="win-max" title="Agrandir" aria-label="Agrandir"><svg viewBox="0 0 12 12"><rect x="1.5" y="1.5" width="9" height="9"/></svg></button>
+    <button id="win-restore" title="Niveau inférieur" aria-label="Restaurer"><svg viewBox="0 0 12 12"><rect x="1.5" y="3.5" width="7" height="7"/><path d="M3.5 3.5V1.5h7v7h-2"/></svg></button>
+    <button id="win-close" title="Fermer" aria-label="Fermer"><svg viewBox="0 0 12 12"><path d="M1.5 1.5l9 9M10.5 1.5l-9 9"/></svg></button>
+  </div>
+</div>
+<div class="rz n" data-rz="n"></div><div class="rz s" data-rz="s"></div><div class="rz w" data-rz="w"></div><div class="rz e" data-rz="e"></div>
+<div class="rz nw" data-rz="nw"></div><div class="rz ne" data-rz="ne"></div><div class="rz sw" data-rz="sw"></div><div class="rz se" data-rz="se"></div>
+
+<!-- Barre d'outils -->
+<div id="loadbar" aria-hidden="true"><i></i></div>
+<div id="toolbar">
+  <button class="tool" data-cmd="back" title="Précédent (Alt+←)" aria-label="Précédent"><svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg></button>
+  <button class="tool" data-cmd="forward" title="Suivant (Alt+→)" aria-label="Suivant"><svg viewBox="0 0 24 24"><path d="M9 18l6-6-6-6"/></svg></button>
+  <button class="tool" data-cmd="reload" title="Actualiser (F5)" aria-label="Actualiser"><svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/></svg></button>
+  <button class="tool" data-cmd="home" title="Accueil (Alt+Début)" aria-label="Accueil"><svg viewBox="0 0 24 24"><path d="M3 11l9-8 9 8"/><path d="M5 10v10h14V10"/></svg></button>
+  <form id="address-wrap" autocomplete="off">
+    <svg class="lock" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg>
+    <input id="address" type="text" spellcheck="false" placeholder="Rechercher ou saisir une adresse" aria-label="Barre d'adresse">
+    <span id="private-badge" class="hidden">Privé</span>
+    <span id="zoom-badge" class="hidden" title="Réinitialiser le zoom (Ctrl+0)"></span>
+  </form>
+  <button class="tool hidden" id="shield" data-cmd="shield_info" title="Bloqueur de pubs toujours actif" aria-label="Bloqueur de pubs actif"><svg viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg></button>
+  <button class="tool hidden" id="dl-btn" title="Téléchargements (Ctrl+J)" aria-label="Téléchargements">
+    <svg viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5M5 21h14"/></svg>
+    <svg id="dl-ring" class="hidden" viewBox="0 0 26 26"><circle class="track" cx="13" cy="13" r="11"/><circle class="value" cx="13" cy="13" r="11" stroke-dasharray="69.1" stroke-dashoffset="69.1"/></svg>
+    <span id="dl-badge" class="hidden"></span>
+  </button>
+  <button class="tool" id="star" data-cmd="bookmark" title="Ajouter aux favoris (Ctrl+D)" aria-label="Favori"><svg viewBox="0 0 24 24"><path d="M12 3l2.8 5.7 6.2.9-4.5 4.4 1 6.2L12 17.3 6.5 20.2l1-6.2L3 9.6l6.2-.9z"/></svg></button>
+  <button class="tool" data-cmd="popout_active" title="Vidéo en pop-up (Alt+P)" aria-label="Vidéo en pop-up"><svg viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="2"/><rect x="12" y="12" width="7" height="5" rx="1"/></svg></button>
+  <button class="tool" data-cmd="new_private_tab" title="Onglet privé (Ctrl+Maj+N)" aria-label="Onglet privé"><svg viewBox="0 0 24 24"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><path d="M3 3l18 18"/></svg></button>
+  <button class="tool" data-cmd="devtools" title="Outils de développement (F12)" aria-label="Outils de développement"><svg viewBox="0 0 24 24"><path d="M16 18l6-6-6-6M8 6l-6 6 6 6"/></svg></button>
+</div>
+
+<!-- Barre de favoris -->
+<nav id="bmbar" aria-label="Barre de favoris">
+  <div id="bm-items"></div>
+  <button id="bm-more" title="Tous les favoris (Ctrl+Maj+O)">Tous les favoris</button>
+</nav>
+
+<!-- Outils de développement ancrés -->
+<aside id="dock" class="hidden" aria-label="Outils de développement">
+  <div id="dock-handle" title="Glisser pour redimensionner"></div>
+  <header>
+    <svg viewBox="0 0 24 24" style="width:14px;height:14px"><path d="M16 18l6-6-6-6M8 6l-6 6 6 6"/></svg>
+    <span class="grow"><b>Outils de développement</b> <span id="dock-host"></span></span>
+    <button id="dock-detach" title="Ouvrir dans une fenêtre séparée" aria-label="Fenêtre séparée"><svg viewBox="0 0 24 24"><path d="M14 3h7v7M10 14 21 3M21 14v7H3V3h7"/></svg></button>
+    <button id="dock-close" title="Fermer (F12)" aria-label="Fermer les outils"><svg viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+  </header>
+</aside>
+
+<!-- Panneau (favoris / historique / réglages) -->
+<aside id="panel" class="hidden" aria-live="polite">
+  <div id="panel-handle" title="Glisser pour redimensionner"></div>
+  <header><div class="head-txt"><h2 id="panel-title"></h2><div id="panel-sub" class="hidden"></div></div>
+    <div id="web-tools" class="hidden">
+      <select id="music-service" class="hidden" aria-label="Service de musique"></select>
+      <button class="tool" id="web-home" title="Revenir à l'accueil du panneau" aria-label="Accueil du panneau"><svg viewBox="0 0 24 24"><path d="M3 11l9-8 9 8"/><path d="M5 10v10h14V10"/></svg></button>
+      <button class="tool" id="web-reload" title="Recharger" aria-label="Recharger le panneau"><svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/></svg></button>
+      <button class="tool" id="web-tab" title="Ouvrir dans un onglet" aria-label="Ouvrir dans un onglet"><svg viewBox="0 0 24 24"><path d="M14 3h7v7M10 14 21 3M21 14v7H3V3h7"/></svg></button>
+    </div>
+    <button class="tool" id="panel-close" aria-label="Fermer le panneau"><svg viewBox="0 0 24 24"><path d="M18 6L6 18M6 6l12 12"/></svg></button>
+  </header>
+  <div class="body" id="panel-body"></div>
+</aside>
+
+<div id="toast" role="status"></div>
+
+<script>/*NYX_THEMES*/</script>
+<script>
+// =====================================================================
+//  Interface du navigateur. Toute la logique « réelle » est en Rust ;
+//  ce script affiche l'état reçu et envoie des commandes.
+// =====================================================================
+const $ = (sel) => document.querySelector(sel);
+const send = (msg) => window.ipc.postMessage(JSON.stringify(msg));
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const hostOf = (u) => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch { return ''; } };
+// Logo d'un site trouvé automatiquement : Google (64 px), sinon DuckDuckGo, sinon la lettre
+const favicon = (host) => host ? `https://www.google.com/s2/favicons?domain=${encodeURIComponent(host)}&sz=64` : '';
+const favicon2 = (host) => `https://icons.duckduckgo.com/ip3/${host}.ico`;
+// Icône de secours : la première lettre du site dans un carré coloré
+const letterIcon = (name) => 'data:image/svg+xml,' + encodeURIComponent(
+  `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="7" fill="#3a3a4e"/>` +
+  `<text x="16" y="22" font-size="17" font-family="Segoe UI,sans-serif" font-weight="700" fill="#fff" text-anchor="middle">${esc((name || '?')[0].toUpperCase())}</text></svg>`);
+// En cas d'échec : 1er essai -> DuckDuckGo, 2e essai -> lettre
+window.nyxIconFail = (img) => {
+  if (img.dataset.step !== '1' && img.dataset.host) { img.dataset.step = '1'; img.src = favicon2(img.dataset.host); }
+  else { img.onerror = null; img.src = letterIcon(img.dataset.name); }
+};
+const iconImg = (host, name) => `<img src="${favicon(host) || letterIcon(name)}" alt="" data-host="${esc(host)}" data-name="${esc(name)}" onerror="nyxIconFail(this)">`;
+
+const state = { tabs: [], activeId: null, url: '', panel: null, config: null, dataDir: '', bookmarks: [], history: [], panelTitles: {} };
+
+// API appelée depuis Rust ------------------------------------------------
+window.nyx = {
+  update(data) {
+    Object.assign(state, data);
+    renderTabs();
+    const addr = $('#address');
+    if (document.activeElement !== addr) addr.value = state.url;
+    $('#star').classList.toggle('on', !!data.bookmarked);
+    const zoom = Math.round(data.zoom * 100);
+    $('#zoom-badge').textContent = zoom + ' %';
+    $('#zoom-badge').classList.toggle('hidden', zoom === 100);
+    $('#private-badge').classList.toggle('hidden', !data.incognito);
+    $('#shield').classList.toggle('hidden', !data.shield);
+    state.bookmarks = data.bookmarks || state.bookmarks;
+    renderBookmarksBar();
+    if (state.panel === 'bookmarks') renderPanel();
+  },
+  setConfig({ config, dataDir }) {
+    state.config = config; state.dataDir = dataDir;
+    document.body.classList.toggle('bmbar', config.show_bookmarks_bar);
+    document.body.classList.toggle('no-bmbar', !config.show_bookmarks_bar);
+    applyTheme(config);
+    renderSidebar();
+    if (state.panel === 'settings') renderPanel();
+  },
+  setLists({ bookmarks, history }) {
+    state.bookmarks = bookmarks; state.history = history;
+    if (state.panel && state.panel !== 'settings') renderPanel();
+  },
+  togglePanel(name) { togglePanel(name); },
+  setPanelTitle({ id, title }) {
+    state.panelTitles[id] = title;
+    if (id === 'music') $('#music-btn').title = title ? 'Musique — ' + title : 'Musique (Ctrl+Maj+M)';
+    if (id === state.panel) $('#panel-sub').textContent = title;
+  },
+  focusAddress() { const a = $('#address'); a.focus(); a.select(); },
+  setMaximized(max) { document.body.classList.toggle('maximized', max); },
+  setDevtools({ open, host, width }) {
+    $('#dock').classList.toggle('hidden', !open);
+    if (open) { $('#dock').style.width = width + 'px'; $('#dock-host').textContent = host ? '· ' + host : ''; }
+  },
+  // Résumé des téléchargements : anneau de progression, nombre de fichiers terminés non vus
+  setDownloads({ active, progress, unseen, any }) {
+    const btn = $('#dl-btn'), ring = $('#dl-ring'), badge = $('#dl-badge');
+    btn.classList.toggle('hidden', !any);
+    btn.classList.toggle('active', active > 0);
+    ring.classList.toggle('hidden', active === 0);
+    btn.classList.toggle('spin', active > 0 && progress < 0); // taille inconnue : anneau qui tourne
+    const circumference = 69.1;
+    ring.querySelector('.value').style.strokeDashoffset =
+      progress < 0 ? circumference * 0.7 : circumference * (1 - Math.min(1, progress));
+    badge.classList.toggle('hidden', active > 0 || unseen === 0);
+    badge.textContent = unseen;
+    btn.title = active ? `${active} téléchargement${active > 1 ? 's' : ''} en cours (Ctrl+J)` : 'Téléchargements (Ctrl+J)';
+  },
+  toggleDownloads() { toggleDownloads(); },
+  toast(text) {
+    const t = $('#toast'); t.textContent = text; t.classList.add('show');
+    clearTimeout(t._timer); t._timer = setTimeout(() => t.classList.remove('show'), 3500);
+  },
+};
+
+function applyTheme(cfg) { nyxApplyTheme(cfg.theme, cfg.accent_color); }
+
+// Onglets ----------------------------------------------------------------
+let dragId = null;
+// Onglets déjà affichés : seuls les nouveaux ont l'animation d'apparition
+const seenTabs = new Set();
+function renderTabs() {
+  const fresh = (id) => { const isNew = seenTabs.size > 0 && !seenTabs.has(id); return isNew ? 'new' : ''; };
+  const html = state.tabs.map(t => `
+    <div class="tab ${fresh(t.id)} ${t.id === state.activeId ? 'active' : ''} ${t.incognito ? 'private' : ''} ${t.sleeping ? 'sleeping' : ''}"
+         role="tab" aria-selected="${t.id === state.activeId}" draggable="true" data-id="${t.id}"
+         title="${esc(t.title)}${t.sleeping ? ' (en veille)' : ''}">
+      ${t.loading ? '<div class="spinner"></div>' : iconImg(t.host, t.title)}
+      <span class="title">${esc(t.title)}</span>
+      <button class="close" data-close="${t.id}" aria-label="Fermer l'onglet"><svg viewBox="0 0 24 24"><path d="M18 6L6 18M6 6l12 12"/></svg></button>
+    </div>`).join('');
+  $('#tabs').innerHTML = html;
+  seenTabs.clear();
+  state.tabs.forEach(t => seenTabs.add(t.id));
+  if (seenTabs.size === 0) seenTabs.add(-1);
+  // Barre de chargement : l'onglet actif charge-t-il ?
+  const active = state.tabs.find(t => t.id === state.activeId);
+  $('#loadbar').classList.toggle('on', !!(active && active.loading));
+}
+$('#tabs').addEventListener('mousedown', (e) => {
+  const tab = e.target.closest('.tab'); if (!tab) return;
+  const id = Number(tab.dataset.id);
+  if (e.button === 1) { e.preventDefault(); send({ cmd: 'close_tab', id }); return; } // clic molette
+  if (e.button === 0 && !e.target.closest('.close')) send({ cmd: 'select_tab', id });
+});
+$('#tabs').addEventListener('click', (e) => {
+  const close = e.target.closest('[data-close]');
+  if (close) send({ cmd: 'close_tab', id: Number(close.dataset.close) });
+});
+// Barre de titre maison : glisser l'espace vide = déplacer, double-clic = agrandir/restaurer.
+// (Le logo de la barre latérale sert aussi de poignée.)
+const isTitleArea = (e) => e.target.id === 'drag-space' || e.target.id === 'tabbar' || e.target.id === 'tabs' || e.target.closest('#logo');
+document.addEventListener('mousedown', (e) => {
+  if (e.button === 0 && e.detail === 1 && isTitleArea(e)) send({ cmd: 'win_drag' });
+});
+document.addEventListener('dblclick', (e) => { if (isTitleArea(e)) send({ cmd: 'win_maximize' }); });
+$('#win-min').onclick = () => send({ cmd: 'win_minimize' });
+$('#win-max').onclick = $('#win-restore').onclick = () => send({ cmd: 'win_maximize' });
+$('#win-close').onclick = () => send({ cmd: 'win_close' });
+document.querySelectorAll('[data-rz]').forEach(el =>
+  el.addEventListener('mousedown', (e) => { if (e.button === 0) send({ cmd: 'win_resize', edge: el.dataset.rz }); }));
+// Glisser-déposer pour réordonner
+$('#tabs').addEventListener('dragstart', (e) => { const t = e.target.closest('.tab'); dragId = Number(t.dataset.id); t.classList.add('dragging'); });
+$('#tabs').addEventListener('dragover', (e) => e.preventDefault());
+$('#tabs').addEventListener('drop', (e) => {
+  e.preventDefault();
+  const target = e.target.closest('.tab'); if (!target || dragId === null) return;
+  const to = [...$('#tabs').children].indexOf(target);
+  send({ cmd: 'move_tab', id: dragId, to }); dragId = null;
+});
+$('#tabs').addEventListener('dragend', () => { dragId = null; renderTabs(); });
+$('#new-tab').onclick = () => send({ cmd: 'new_tab' });
+
+// Barre d'outils ---------------------------------------------------------
+document.querySelectorAll('[data-cmd]').forEach(b => b.onclick = () => send({ cmd: b.dataset.cmd }));
+$('#address-wrap').addEventListener('submit', (e) => {
+  e.preventDefault();
+  const text = $('#address').value.trim();
+  if (text) { send({ cmd: 'navigate', text }); $('#address').blur(); }
+});
+$('#address').addEventListener('focus', (e) => e.target.select());
+$('#address').addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.target.value = state.url; e.target.blur(); } });
+$('#zoom-badge').onclick = () => send({ cmd: 'zoom', delta: 0 });
+
+// Outils de développement ancrés -----------------------------------------
+$('#dock-close').onclick = () => send({ cmd: 'devtools_close' });
+$('#dock-detach').onclick = () => send({ cmd: 'devtools_detach' });
+let dockDrag = null;
+$('#dock-handle').addEventListener('pointerdown', (e) => {
+  e.preventDefault();
+  dockDrag = { x: e.clientX, w: $('#dock').offsetWidth };
+  e.target.setPointerCapture(e.pointerId);
+  e.target.classList.add('drag');
+});
+$('#dock-handle').addEventListener('pointermove', (e) => {
+  if (!dockDrag) return;
+  const w = Math.max(280, Math.min(window.innerWidth - 360, dockDrag.w - (e.clientX - dockDrag.x)));
+  $('#dock').style.width = w + 'px';
+  send({ cmd: 'devtools_resize', width: w });
+});
+$('#dock-handle').addEventListener('pointerup', (e) => {
+  if (!dockDrag) return;
+  dockDrag = null;
+  e.target.classList.remove('drag');
+  send({ cmd: 'devtools_resize_end' });
+});
+
+// Téléchargements -------------------------------------------------------
+// Rust ouvre une petite fenêtre sous le bouton : on lui donne la position du bouton.
+function toggleDownloads() {
+  const btn = $('#dl-btn');
+  btn.classList.remove('hidden');
+  const r = btn.getBoundingClientRect();
+  send({ cmd: 'downloads_toggle', rect: { x: r.left, y: r.top, w: r.width, h: r.height } });
+}
+$('#dl-btn').onclick = toggleDownloads;
+// Un clic ailleurs dans Nyx ferme la fenêtre déroulante (le bouton gère lui-même l'ouverture/fermeture)
+document.addEventListener('mousedown', (e) => {
+  if (!e.target.closest('#dl-btn')) send({ cmd: 'downloads_close' });
+}, true);
+
+// Barre de favoris -------------------------------------------------------
+function renderBookmarksBar() {
+  $('#bm-items').innerHTML = state.bookmarks.length
+    ? state.bookmarks.map((b, i) => `<button class="bm" data-bm="${i}" title="${esc(b.name)}\n${esc(b.url)}">
+        ${iconImg(hostOf(b.url), b.name)}<span>${esc(b.name || hostOf(b.url))}</span></button>`).join('')
+    : '<span id="bm-empty">Ctrl+D ou ☆ pour ajouter la page ici</span>';
+}
+const bmAt = (e) => { const b = e.target.closest('[data-bm]'); return b ? state.bookmarks[Number(b.dataset.bm)] : null; };
+// Clic : ouvrir ici ; Ctrl+clic ou clic molette : nouvel onglet
+$('#bm-items').addEventListener('click', (e) => {
+  const b = bmAt(e); if (b) send({ cmd: 'open', url: b.url, newTab: e.ctrlKey });
+});
+$('#bm-items').addEventListener('auxclick', (e) => {
+  const b = bmAt(e); if (b && e.button === 1) send({ cmd: 'open', url: b.url, newTab: true });
+});
+$('#bm-items').addEventListener('mousedown', (e) => { if (e.button === 1) e.preventDefault(); });
+// Clic droit : menu (fenêtre flottante, pour passer au-dessus des pages)
+// Le menu s'ouvre au relâchement du bouton : ouvert bouton encore enfoncé, il n'est pas
+// dessiné sous Linux (et Windows envoie de toute façon « contextmenu » au relâchement).
+const contextMenu = (e, target, extra) => {
+  e.preventDefault();
+  const open = () => send({ cmd: 'context_menu', target, x: e.clientX, y: e.clientY, ...extra });
+  if (e.buttons & 2) window.addEventListener('mouseup', open, { once: true });
+  else open();
+};
+$('#bm-items').addEventListener('contextmenu', (e) => {
+  const b = e.target.closest('[data-bm]'); if (!b) return;
+  contextMenu(e, 'bookmark', { index: Number(b.dataset.bm) });
+});
+$('#bm-more').onclick = () => togglePanel('bookmarks');
+
+// Barre latérale ---------------------------------------------------------
+function renderSidebar() {
+  $('#side-panels').innerHTML = state.config.web_panels.map((p, i) => `
+    <button class="side-btn ${state.panel === 'web-' + i ? 'active' : ''}" data-panel="web-${i}" title="${esc(p.name)}" aria-label="${esc(p.name)}">${iconImg(hostOf(p.url), p.name)}</button>`).join('');
+  $('#side-shortcuts').innerHTML = state.config.sidebar.map((s, i) => `
+    <button class="side-btn" data-shortcut="${i}" title="${esc(s.name)}" aria-label="${esc(s.name)}">${iconImg(hostOf(s.url), s.name)}</button>`).join('');
+}
+$('#side-shortcuts').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-shortcut]'); if (!b) return;
+  send({ cmd: 'shortcut', url: state.config.sidebar[Number(b.dataset.shortcut)].url });
+});
+// Délégation : marche aussi pour les boutons de panneaux web ajoutés dynamiquement
+$('#sidebar').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-panel]');
+  if (b) togglePanel(b.dataset.panel);
+});
+$('#panel-close').onclick = () => togglePanel(null);
+$('#side-add').onclick = () => send({ cmd: 'sidebar_add' });
+// Clic droit : raccourci, panneau web, ou espace vide de la barre
+$('#sidebar').addEventListener('contextmenu', (e) => {
+  const sc = e.target.closest('[data-shortcut]');
+  const pn = e.target.closest('[data-panel^="web-"]');
+  if (sc) contextMenu(e, 'sidebar', { index: Number(sc.dataset.shortcut) });
+  else if (pn) contextMenu(e, 'panel', { index: Number(pn.dataset.panel.slice(4)) });
+  else if (!e.target.closest('[data-panel]')) contextMenu(e, 'sidebar_empty', {});
+});
+// Clic droit sur un onglet
+$('#tabs').addEventListener('contextmenu', (e) => {
+  const t = e.target.closest('.tab'); if (!t) return;
+  contextMenu(e, 'tab', { id: Number(t.dataset.id) });
+});
+
+// Panneaux ---------------------------------------------------------------
+function togglePanel(name) {
+  state.panel = state.panel === name ? null : name;
+  $('#panel').classList.toggle('hidden', !state.panel);
+  applyPanelWidth();
+  document.querySelectorAll('[data-panel]').forEach(b => b.classList.toggle('active', b.dataset.panel === state.panel));
+  send({ cmd: 'panel', name: state.panel });
+  renderPanel();
+}
+
+// Services de musique proposés (le lecteur web du service s'affiche dans le panneau)
+const MUSIC_SERVICES = {
+  'Spotify': 'https://open.spotify.com',
+  'Deezer': 'https://www.deezer.com',
+  'YouTube Music': 'https://music.youtube.com',
+  'SoundCloud': 'https://soundcloud.com',
+  'Apple Music': 'https://music.apple.com',
+  'Amazon Music': 'https://music.amazon.fr',
+  'Tidal': 'https://listen.tidal.com',
+  'Radio France': 'https://www.radiofrance.fr',
+};
+$('#music-service').addEventListener('change', (e) => send({ cmd: 'music_service', url: e.target.value }));
+$('#web-reload').onclick = () => send({ cmd: 'panel_reload' });
+$('#web-tab').onclick = () => send({ cmd: 'panel_in_tab' });
+$('#web-home').onclick = () => send({ cmd: 'panel_home' });
+
+const isWebPanel = (id) => id === 'music' || (id || '').startsWith('web-');
+function panelWidth(id) {
+  const saved = state.config && state.config.panel_widths[id];
+  return saved || (isWebPanel(id) ? 440 : 340);
+}
+function applyPanelWidth() {
+  if (state.panel) $('#panel').style.width = panelWidth(state.panel) + 'px';
+}
+
+// Poignée : glisser pour changer la largeur du panneau (Rust replace les webviews)
+let resizing = null;
+$('#panel-handle').addEventListener('pointerdown', (e) => {
+  e.preventDefault(); // pas de sélection de texte pendant le glissement
+  resizing = { x: e.clientX, w: panelWidth(state.panel) };
+  e.target.setPointerCapture(e.pointerId);
+  e.target.classList.add('drag');
+});
+$('#panel-handle').addEventListener('pointermove', (e) => {
+  if (!resizing) return;
+  const w = Math.max(260, Math.min(window.innerWidth - 56 - 320, resizing.w + e.clientX - resizing.x));
+  $('#panel').style.width = w + 'px';
+  state.config.panel_widths[state.panel] = w;
+  send({ cmd: 'panel_resize', width: w });
+});
+$('#panel-handle').addEventListener('pointerup', (e) => {
+  if (!resizing) return;
+  resizing = null;
+  e.target.classList.remove('drag');
+  send({ cmd: 'panel_resize_end' });
+});
+
+function renderPanel() {
+  const body = $('#panel-body');
+  const web = isWebPanel(state.panel);
+  const music = state.panel === 'music';
+  $('#panel').classList.toggle('web', web);
+  $('#web-tools').classList.toggle('hidden', !web);
+  $('#panel-sub').classList.toggle('hidden', !web);
+  $('#music-service').classList.toggle('hidden', !music);
+  $('#web-home').classList.toggle('hidden', music);
+  if (web) $('#panel-sub').textContent = state.panelTitles[state.panel] || 'Chargement…';
+  if (web && !music) {
+    // Panneau web (Finance, Claude, ChatGPT…) : la page est une webview posée sous l'en-tête.
+    const p = state.config.web_panels[Number(state.panel.slice(4))];
+    $('#panel-title').textContent = p ? p.name : '';
+    return;
+  }
+  if (music) {
+    // Le lecteur (webview gérée par Rust) se pose sous cet en-tête.
+    $('#panel-title').textContent = 'Musique';
+    const current = state.config ? state.config.music_service : '';
+    const known = Object.values(MUSIC_SERVICES).includes(current);
+    $('#music-service').innerHTML = Object.entries(MUSIC_SERVICES)
+      .map(([n, u]) => `<option value="${u}" ${u === current ? 'selected' : ''}>${n}</option>`).join('') +
+      (known ? '' : `<option value="${esc(current)}" selected>${esc(hostOf(current) || 'Personnalisé')}</option>`);
+    return;
+  }
+  if (state.panel === 'bookmarks') {
+    $('#panel-title').textContent = 'Favoris';
+    body.innerHTML = `<input class="search" id="filter" placeholder="Filtrer…">` +
+      (state.bookmarks.length ? `<div id="list"></div>` : `<div class="empty">Aucun favori.<br>Ctrl+D pour ajouter la page actuelle.</div>`);
+    const draw = (q = '') => {
+      const list = $('#list'); if (!list) return;
+      list.innerHTML = state.bookmarks.filter(b => (b.name + b.url).toLowerCase().includes(q))
+        .map(b => itemHtml(b.name, b.url, true)).join('');
+    };
+    draw(); $('#filter').oninput = (e) => draw(e.target.value.toLowerCase());
+  } else if (state.panel === 'history') {
+    $('#panel-title').textContent = 'Historique';
+    body.innerHTML = `<input class="search" id="filter" placeholder="Rechercher dans l'historique…"><div id="list"></div>
+      <div class="actions"><button class="btn" id="clear-history">Effacer l'historique</button></div>`;
+    const draw = (q = '') => {
+      let lastDay = '', html = '';
+      for (const h of state.history.filter(h => (h.title + h.url).toLowerCase().includes(q)).slice(0, 300)) {
+        const day = new Date(h.time * 1000).toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' });
+        if (day !== lastDay) { html += `<div class="day">${day}</div>`; lastDay = day; }
+        html += itemHtml(h.title, h.url, false);
+      }
+      $('#list').innerHTML = html || '<div class="empty">Historique vide.</div>';
+    };
+    draw(); $('#filter').oninput = (e) => draw(e.target.value.toLowerCase());
+    $('#clear-history').onclick = () => send({ cmd: 'clear_history' });
+  } else if (state.panel === 'settings') {
+    $('#panel-title').textContent = 'Réglages';
+    renderSettings(body);
+  }
+}
+
+function itemHtml(title, url, removable) {
+  return `<div class="item" data-url="${esc(url)}" title="${esc(url)}">${iconImg(hostOf(url), title)}
+    <div class="txt"><div class="t">${esc(title || url)}</div><div class="u">${esc(url)}</div></div>
+    ${removable ? `<button class="del" data-del="${esc(url)}" aria-label="Supprimer"><svg viewBox="0 0 24 24"><path d="M18 6L6 18M6 6l12 12"/></svg></button>` : ''}</div>`;
+}
+$('#panel-body').addEventListener('click', (e) => {
+  const del = e.target.closest('[data-del]');
+  if (del) { send({ cmd: 'remove_bookmark', url: del.dataset.del }); return; }
+  const item = e.target.closest('.item[data-url]');
+  if (item) send({ cmd: 'open', url: item.dataset.url, newTab: e.ctrlKey });
+});
+$('#panel-body').addEventListener('auxclick', (e) => {
+  const item = e.target.closest('.item[data-url]');
+  if (item && e.button === 1) send({ cmd: 'open', url: item.dataset.url, newTab: true });
+});
+
+// Réglages ---------------------------------------------------------------
+const ENGINES = {
+  'DuckDuckGo': 'https://duckduckgo.com/?q=%s',
+  'Google': 'https://www.google.com/search?q=%s',
+  'Brave Search': 'https://search.brave.com/search?q=%s',
+  'Bing': 'https://www.bing.com/search?q=%s',
+  'Qwant': 'https://www.qwant.com/?q=%s',
+  'Ecosia': 'https://www.ecosia.org/search?q=%s',
+};
+const ACCENTS = ['#ff2e63', '#fa1e4e', '#ff7a00', '#ffd400', '#2ee59d', '#00d1ff', '#4d7cff', '#9b5cff', '#ff4fd8'];
+
+function renderSettings(body) {
+  const c = structuredClone(state.config); // copie modifiable
+  const listEditor = (key) => c[key].map((s, i) => `
+    <div class="row-edit"><input type="text" data-list="${key}" data-i="${i}" data-k="name" value="${esc(s.name)}" aria-label="Nom">
+    <input type="text" data-list="${key}" data-i="${i}" data-k="url" value="${esc(s.url)}" aria-label="Adresse">
+    <button class="btn" data-remove="${key}" data-i="${i}" aria-label="Retirer">✕</button></div>`).join('') +
+    `<button class="btn" data-add="${key}">+ Ajouter</button>`;
+
+  const draw = () => {
+    body.innerHTML = `
+      <div class="field"><label for="engine">Moteur de recherche</label>
+        <select id="engine">${Object.entries(ENGINES).map(([n, u]) => `<option value="${u}" ${u === c.search_engine ? 'selected' : ''}>${n}</option>`).join('')}
+        <option value="custom" ${Object.values(ENGINES).includes(c.search_engine) ? '' : 'selected'}>Personnalisé…</option></select>
+        <input type="text" id="engine-custom" class="${Object.values(ENGINES).includes(c.search_engine) ? 'hidden' : ''}" value="${esc(c.search_engine)}" style="margin-top:6px">
+        <small>%s est remplacé par la recherche.</small></div>
+      <div class="field"><span class="label">Couleur d'accent</span><div class="swatches">
+        ${ACCENTS.map(a => `<button class="swatch ${a === c.accent_color ? 'sel' : ''}" data-accent="${a}" style="background:${a}" aria-label="Couleur ${a}"></button>`).join('')}
+        <input type="color" id="accent" value="${esc(c.accent_color)}" aria-label="Couleur personnalisée"></div></div>
+      <div class="field"><span class="label">Thème</span><div class="themes">
+        ${NYX_THEMES.map(t => `<button class="theme-card ${t.id === c.theme ? 'sel' : ''}" data-theme="${t.id}" aria-label="Thème ${t.name}">
+          <span class="prev"><i style="flex:1;background:${t.bg}"></i><i style="flex:2;background:${t.bg2}"></i><i style="flex:.6;background:${t.accent}"></i></span>
+          <span class="name">${t.name}</span></button>`).join('')}</div></div>
+      <div class="field"><label for="wallpaper">Fond d'écran de la page d'accueil</label>
+        <input type="text" id="wallpaper" value="${esc(c.wallpaper)}" placeholder="C:\\Users\\...\\image.jpg ou https://…" spellcheck="false">
+        <small>Chemin complet d'une image sur le PC, ou adresse web. Vide = dégradé du thème.</small></div>
+      <label class="check"><input type="checkbox" id="popout-btn" ${c.video_popout_button ? 'checked' : ''}> Bouton « Pop-up » sur les vidéos</label>
+      <label class="check"><input type="checkbox" id="auto-popout" ${c.auto_popout ? 'checked' : ''}> Pop-up automatique quand je change d'onglet pendant une vidéo</label>
+      <label class="check"><input type="checkbox" id="devdock-opt" ${c.devtools_docked ? 'checked' : ''}> Outils de développement (F12) ancrés à droite de la page</label>
+      <div class="field"><small>Windows. Ouvre un port de débogage local (127.0.0.1, inaccessible depuis le réseau). Prend effet au prochain démarrage.</small></div>
+      <label class="check"><input type="checkbox" id="bmbar-opt" ${c.show_bookmarks_bar ? 'checked' : ''}> Afficher la barre de favoris (Ctrl+Maj+B)</label>
+      <div class="field"><span class="label">Bloqueur de pubs</span><small>Toujours actif partout : onglets, musique, panneaux et mini-lecteur.</small></div>
+      <div class="field"><label for="extra">Domaines bloqués en plus (un par ligne)</label>
+        <textarea id="extra" spellcheck="false">${esc(c.extra_blocked_domains.join('\n'))}</textarea></div>
+      <label class="check"><input type="checkbox" id="restore" ${c.restore_session ? 'checked' : ''}> Rouvrir les onglets au démarrage</label>
+      <div class="field"><label for="sleep">Mettre en veille les onglets inactifs après (minutes)</label>
+        <input type="number" id="sleep" min="0" max="1440" value="${c.tab_sleep_minutes}"><small>0 = jamais. Libère la RAM des onglets oubliés.</small></div>
+      <div class="field"><span class="label">Raccourcis de la barre latérale</span>${listEditor('sidebar')}</div>
+      <div class="field"><span class="label">Panneaux web (restent ouverts en fond)</span>${listEditor('web_panels')}
+        <small>S'affichent à gauche, à côté de la page : Finance, IA, messageries…</small></div>
+      <div class="field"><span class="label">Page d'accueil</span>${listEditor('speed_dial')}</div>
+      <div class="actions">
+        <button class="btn primary" id="save">Enregistrer</button>
+        <button class="btn" id="clear-data">Effacer cookies et cache</button>
+        <button class="btn" id="open-folder">Ouvrir le dossier de données</button>
+        <button class="btn" id="default-browser">Navigateur par défaut…</button>
+      </div>
+      <div class="field"><small>Fichiers de configuration : ${esc(state.dataDir)}</small></div>`;
+  };
+  draw();
+
+  // Lecture des champs simples dans l'objet `c`
+  const readFields = () => {
+    const engine = $('#engine').value;
+    c.search_engine = engine === 'custom' ? $('#engine-custom').value.trim() : engine;
+    c.wallpaper = $('#wallpaper').value.trim().replace(/^"|"$/g, '');
+    c.video_popout_button = $('#popout-btn').checked;
+    c.auto_popout = $('#auto-popout').checked;
+    c.show_bookmarks_bar = $('#bmbar-opt').checked;
+    c.devtools_docked = $('#devdock-opt').checked;
+    c.restore_session = $('#restore').checked;
+    c.tab_sleep_minutes = Math.max(0, parseInt($('#sleep').value, 10) || 0);
+    c.extra_blocked_domains = $('#extra').value.split('\n').map(s => s.trim()).filter(Boolean);
+  };
+
+  body.oninput = (e) => {
+    const el = e.target;
+    if (el.dataset.list) c[el.dataset.list][el.dataset.i][el.dataset.k] = el.value;
+    if (el.id === 'accent') { c.accent_color = el.value; applyTheme(c); }
+    if (el.id === 'engine') $('#engine-custom').classList.toggle('hidden', el.value !== 'custom');
+  };
+  body.onclick = (e) => {
+    const el = e.target.closest('button'); if (!el) return;
+    if (el.dataset.theme) {
+      readFields();
+      c.theme = el.dataset.theme;
+      c.accent_color = NYX_THEMES.find(t => t.id === c.theme).accent; // accent par défaut du thème
+      applyTheme(c); draw();
+    }
+    else if (el.dataset.accent) { readFields(); c.accent_color = el.dataset.accent; applyTheme(c); draw(); }
+    else if (el.dataset.add) { readFields(); c[el.dataset.add].push({ name: 'Nouveau', url: 'https://' }); draw(); }
+    else if (el.dataset.remove) { readFields(); c[el.dataset.remove].splice(Number(el.dataset.i), 1); draw(); }
+    else if (el.id === 'save') {
+      readFields();
+      if (!c.search_engine.includes('%s')) { nyx.toast('Le moteur de recherche doit contenir %s'); return; }
+      const valid = (s) => /^https?:\/\//.test(s.url) && s.name.trim();
+      c.sidebar = c.sidebar.filter(valid); c.speed_dial = c.speed_dial.filter(valid); c.web_panels = c.web_panels.filter(valid);
+      // Un panneau web supprimé ne doit pas rester ouvert
+      if ((state.panel || '').startsWith('web-') && Number(state.panel.slice(4)) >= c.web_panels.length) togglePanel(null);
+      send({ cmd: 'save_settings', config: c });
+    }
+    else if (el.id === 'clear-data') send({ cmd: 'clear_data' });
+    else if (el.id === 'open-folder') send({ cmd: 'open_data_folder' });
+    else if (el.id === 'default-browser') send({ cmd: 'default_browser' });
+  };
+}
+
+// Raccourcis clavier quand l'interface a le focus -------------------------
+window.addEventListener('keydown', (e) => {
+  const ctrl = e.ctrlKey || e.metaKey, k = e.key.toLowerCase();
+  let msg = null;
+  if (ctrl && e.shiftKey && k === 't') msg = { cmd: 'reopen_tab' };
+  else if (ctrl && e.shiftKey && k === 'n') msg = { cmd: 'new_private_tab' };
+  else if (ctrl && e.shiftKey && k === 'b') msg = { cmd: 'toggle_bookmarks_bar' };
+  else if (ctrl && k === 'j') { toggleDownloads(); e.preventDefault(); return; }
+  else if (ctrl && e.shiftKey && k === 'o') { togglePanel('bookmarks'); e.preventDefault(); return; }
+  else if (ctrl && k === 'h') { togglePanel('history'); e.preventDefault(); return; }
+  else if (ctrl && e.shiftKey && k === 'm') { togglePanel('music'); e.preventDefault(); return; }
+  else if (e.altKey && k === 'p') msg = { cmd: 'popout_active' };
+  else if (ctrl && k === 't') msg = { cmd: 'new_tab' };
+  else if (ctrl && k === 'w') msg = { cmd: 'close_tab' };
+  else if (ctrl && (k === 'l' || k === 'k')) { nyx.focusAddress(); e.preventDefault(); return; }
+  else if (ctrl && k === 'd') msg = { cmd: 'bookmark' };
+  else if (ctrl && k === 'tab') msg = { cmd: e.shiftKey ? 'prev_tab' : 'next_tab' };
+  else if (ctrl && /^[1-9]$/.test(k)) msg = { cmd: 'select_index', index: Number(k) };
+  else if (k === 'f5') msg = { cmd: 'reload' };
+  else if (k === 'f12') msg = { cmd: 'devtools' };
+  if (msg) { e.preventDefault(); send(msg); }
+});
+document.addEventListener('contextmenu', (e) => { if (!e.target.closest('input, textarea')) e.preventDefault(); });
+
+send({ cmd: 'ready' });
+</script>
+</body>
+</html>

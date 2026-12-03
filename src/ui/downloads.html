@@ -1,0 +1,193 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Téléchargements</title>
+<style>
+  :root { --accent: #ff2e63; --bg: #12121a; --bg-2: #1a1a25; --bg-3: #242432; --text: #e8e8f0; --muted: #8a8aa0; --border: #2c2c3c; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg-2); color: var(--text);
+    font: 13px "Segoe UI", system-ui, sans-serif; user-select: none; }
+  body { display: flex; flex-direction: column; border: 1px solid var(--border); }
+  button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; }
+  button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+
+  header { display: flex; align-items: center; gap: 6px; padding: 12px 12px 10px 16px; border-bottom: 1px solid var(--border); }
+  h1 { margin: 0; font-size: 15px; font-weight: 600; flex: 1; }
+  .head-btn { height: 28px; padding: 0 10px; border-radius: 7px; color: var(--muted); font-size: 12px; }
+  .head-btn:hover { background: var(--bg-3); color: var(--text); }
+  .icon-btn { width: 28px; height: 28px; border-radius: 7px; display: grid; place-items: center; color: var(--muted); flex: none; }
+  .icon-btn:hover { background: var(--bg-3); color: var(--text); }
+
+  #list { flex: 1; overflow-y: auto; padding: 6px; }
+  .day { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 10px 10px 4px; }
+  .item { display: flex; gap: 12px; align-items: center; padding: 10px; border-radius: 10px; position: relative; }
+  .item:hover { background: var(--bg-3); }
+  .item.clickable { cursor: pointer; }
+  .file { width: 38px; height: 44px; flex: none; border-radius: 6px; position: relative;
+    background: var(--bg); border: 1px solid var(--border); display: grid; place-items: end center; padding-bottom: 6px; }
+  .file::before { content: ""; position: absolute; top: -1px; right: -1px; width: 11px; height: 11px;
+    background: linear-gradient(225deg, var(--bg-2) 50%, var(--border) 50%); border-bottom-left-radius: 3px; }
+  .ext { font-size: 9px; font-weight: 700; letter-spacing: .03em; padding: 1px 4px; border-radius: 3px; color: #fff; background: var(--accent); max-width: 34px; overflow: hidden; }
+  .info { flex: 1; min-width: 0; }
+  .name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 500; }
+  .item.failed .name, .item.cancelled .name { color: var(--muted); text-decoration: line-through; }
+  .status { font-size: 12px; color: var(--muted); margin-top: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .status .err { color: #ff6b6b; }
+  .bar { height: 4px; margin-top: 7px; border-radius: 2px; background: var(--border); overflow: hidden; }
+  .bar i { display: block; height: 100%; background: var(--accent); border-radius: 2px; transition: width .3s; }
+  .bar.indeterminate i { width: 35% !important; animation: slide 1.2s ease-in-out infinite; }
+  .item.paused .bar i { background: var(--muted); }
+  @keyframes slide { from { transform: translateX(-100%); } to { transform: translateX(290%); } }
+  .actions { display: flex; gap: 2px; opacity: 0; transition: opacity .12s; }
+  .item:hover .actions, .item.progress .actions, .item.paused .actions { opacity: 1; }
+  .empty { flex: 1; display: grid; place-items: center; text-align: center; color: var(--muted); padding: 40px 20px; }
+  .empty svg { width: 42px; height: 42px; stroke-width: 1.4; margin-bottom: 8px; opacity: .6; }
+</style>
+</head>
+<body>
+  <header>
+    <h1>Téléchargements</h1>
+    <button class="head-btn" id="clear" title="Retirer les téléchargements terminés de la liste">Effacer la liste</button>
+    <button class="icon-btn" id="open-dir" title="Ouvrir le dossier Téléchargements" aria-label="Ouvrir le dossier Téléchargements">
+      <svg viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg></button>
+    <button class="icon-btn" id="close" title="Fermer (Échap)" aria-label="Fermer"><svg viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+  </header>
+  <div id="list"></div>
+
+<script>/*NYX_THEMES*/</script>
+<script>
+// Fenêtre déroulante des téléchargements. Rust appelle nyxDownloads.render(...) à chaque changement.
+const send = (msg) => window.ipc.postMessage(JSON.stringify(msg));
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const $ = (sel) => document.querySelector(sel);
+
+// Icônes des actions
+const ICONS = {
+  folder: '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>',
+  pause: '<path d="M8 5v14M16 5v14"/>',
+  resume: '<path d="M7 4v16l13-8z"/>',
+  cancel: '<path d="M18 6 6 18M6 6l12 12"/>',
+  retry: '<path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/>',
+  remove: '<path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14"/>',
+};
+const action = (act, id, title) =>
+  `<button class="icon-btn" data-act="${act}" data-id="${id}" title="${title}" aria-label="${title}"><svg viewBox="0 0 24 24">${ICONS[act]}</svg></button>`;
+
+// Mise en forme des tailles, vitesses et durées
+const size = (b) => {
+  if (!b) return '0 o';
+  const u = ['o', 'Ko', 'Mo', 'Go', 'To']; let i = 0;
+  while (b >= 1024 && i < u.length - 1) { b /= 1024; i++; }
+  return (i ? b.toFixed(b < 10 ? 1 : 0) : b) .toString().replace('.', ',') + ' ' + u[i];
+};
+const duration = (s) => {
+  if (!isFinite(s) || s < 0) return '';
+  if (s < 60) return Math.ceil(s) + ' s';
+  if (s < 3600) return Math.round(s / 60) + ' min';
+  return Math.floor(s / 3600) + ' h ' + Math.round((s % 3600) / 60) + ' min';
+};
+const ago = (t) => {
+  const s = Date.now() / 1000 - t;
+  if (s < 60) return "à l'instant";
+  if (s < 3600) return 'il y a ' + Math.floor(s / 60) + ' min';
+  return new Date(t * 1000).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
+};
+const dayLabel = (t) => {
+  const d = new Date(t * 1000), today = new Date();
+  const diff = Math.round((new Date(today.toDateString()) - new Date(d.toDateString())) / 86400000);
+  return diff === 0 ? "Aujourd'hui" : diff === 1 ? 'Hier' : d.toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' });
+};
+
+// Vitesse calculée à partir des mesures successives (moyenne lissée)
+const speeds = {};
+function speedOf(d) {
+  const now = performance.now(), prev = speeds[d.id];
+  if (!prev) { speeds[d.id] = { at: now, bytes: d.received, rate: 0 }; return 0; }
+  const dt = (now - prev.at) / 1000;
+  if (dt >= 0.4) {
+    const inst = Math.max(0, (d.received - prev.bytes) / dt);
+    prev.rate = prev.rate ? prev.rate * 0.6 + inst * 0.4 : inst;
+    prev.at = now; prev.bytes = d.received;
+  }
+  return prev.rate;
+}
+
+let native = true;
+function itemHtml(d) {
+  const ext = (d.name.includes('.') ? d.name.split('.').pop() : 'fichier').slice(0, 4).toUpperCase();
+  const pct = d.total ? Math.min(100, (d.received / d.total) * 100) : 0;
+  let status = '', bar = '', acts = '';
+  if (d.state === 'progress' || d.state === 'paused') {
+    const rate = d.state === 'progress' ? speedOf(d) : 0;
+    const done = d.total ? `${size(d.received)} sur ${size(d.total)}` : size(d.received);
+    const extra = d.state === 'paused' ? 'En pause'
+      : rate > 0 ? `${size(rate)}/s` + (d.total ? ' · ' + duration((d.total - d.received) / rate) + ' restantes' : '')
+      : 'Démarrage…';
+    status = `${done} · ${extra}`;
+    bar = `<div class="bar ${d.total ? '' : 'indeterminate'}"><i style="width:${pct}%"></i></div>`;
+    if (native) acts = (d.state === 'paused' ? action('resume', d.id, 'Reprendre') : action('pause', d.id, 'Mettre en pause'))
+      + action('cancel', d.id, 'Annuler');
+  } else if (d.state === 'done') {
+    status = `${size(d.total || d.received)} · ${ago(d.time)}`;
+    acts = action('folder', d.id, 'Afficher dans le dossier') + action('remove', d.id, 'Retirer de la liste');
+  } else {
+    status = `<span class="err">${d.state === 'cancelled' ? 'Annulé' : 'Échec'}</span> · ${esc(new URL(d.url, 'http://x').hostname)}`;
+    acts = action('retry', d.id, 'Réessayer') + action('remove', d.id, 'Retirer de la liste');
+  }
+  return `<div class="item ${d.state} ${d.state === 'done' ? 'clickable' : ''}" data-open="${d.state === 'done' ? d.id : ''}"
+      title="${esc(d.path)}">
+    <div class="file"><span class="ext">${esc(ext)}</span></div>
+    <div class="info"><div class="name">${esc(d.name)}</div><div class="status">${status}</div>${bar}</div>
+    <div class="actions">${acts}</div></div>`;
+}
+
+window.nyxDownloads = {
+  render({ list, theme, accent, native: isNative }) {
+    nyxApplyTheme(theme, accent);
+    native = isNative;
+    $('#clear').style.visibility = list.some(d => d.state !== 'progress' && d.state !== 'paused') ? 'visible' : 'hidden';
+    if (!list.length) {
+      $('#list').innerHTML = `<div class="empty"><div><svg viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5M5 21h14"/></svg>
+        <div>Aucun téléchargement pour l'instant</div></div></div>`;
+      return;
+    }
+    let html = '', lastDay = '';
+    for (const d of list) {
+      const day = dayLabel(d.time);
+      if (day !== lastDay) { html += `<div class="day">${day}</div>`; lastDay = day; }
+      html += itemHtml(d);
+    }
+    const scroll = $('#list').scrollTop;
+    $('#list').innerHTML = html;
+    $('#list').scrollTop = scroll;
+  },
+};
+
+// Clics : bouton d'action, ou ligne entière pour ouvrir un fichier terminé
+$('#list').addEventListener('click', (e) => {
+  const btn = e.target.closest('[data-act]');
+  if (btn) { send({ cmd: btn.dataset.act, id: Number(btn.dataset.id) }); return; }
+  const item = e.target.closest('[data-open]');
+  if (item && item.dataset.open) send({ cmd: 'open', id: Number(item.dataset.open) });
+});
+$('#clear').onclick = () => send({ cmd: 'clear' });
+$('#open-dir').onclick = () => send({ cmd: 'open_dir' });
+$('#close').onclick = () => send({ cmd: 'close' });
+window.addEventListener('keydown', (e) => { if (e.key === 'Escape') send({ cmd: 'close' }); });
+document.addEventListener('contextmenu', (e) => e.preventDefault());
+
+// Fermeture quand on clique ailleurs (autre partie de Nyx ou autre application) :
+// seulement après avoir eu le focus une fois, sinon l'ouverture elle-même la fermerait.
+let hadFocus = false;
+window.addEventListener('focus', () => { hadFocus = true; });
+window.addEventListener('blur', () => { if (hadFocus) send({ cmd: 'close' }); });
+
+// Premier dessin terminé : Nyx peut afficher la fenêtre (pas de flash blanc)
+requestAnimationFrame(() => requestAnimationFrame(() => send({ cmd: 'shown' })));
+// Rafraîchit les « il y a 2 min » et la vitesse même sans nouvel événement
+setInterval(() => send({ cmd: 'ready' }), 1000);
+</script>
+</body>
+</html>

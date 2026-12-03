@@ -1,0 +1,37 @@
+[package]
+description = "Nyx — navigateur web léger"
+name = "nyx-browser"
+version = "0.6.1"
+edition = "2024"
+
+[dependencies]
+dirs = "7.0.0"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+tao = "0.38.0"
+url = "2.5.9"
+wry = { version = "0.58.2", features = ["devtools"] }
+
+# Binaire le plus léger possible en release
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"
+
+# Option « native » (Windows, activée par défaut) : blocage réseau des pubs et suivi précis
+# des téléchargements via WebView2. En cas de souci de compilation :
+#   cargo build --release --no-default-features
+[features]
+default = ["native"]
+native = []
+
+# Blocage réseau WebView2 (mêmes versions que celles utilisées par wry)
+[target.'cfg(windows)'.dependencies]
+webview2-com = "0.39"
+windows = { version = "0.62", features = ["Win32_System_Com"] }
+
+# Intègre l'icône et les informations de version dans Nyx.exe (Windows uniquement)
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1"

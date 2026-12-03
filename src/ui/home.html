@@ -1,0 +1,269 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Nouvel onglet</title>
+<style>
+  :root { --accent: #ff2e63; --bg: #12121a; --card: #1d1d29; --text: #e8e8f0; --muted: #8a8aa0; --border: #2c2c3c; }
+  :root.light { --bg: #f3f4f8; --card: #ffffff; --text: #1b1b24; --muted: #6b6b80; --border: #dde0e8; }
+  * { box-sizing: border-box; }
+  html { background: var(--bg); }
+  body {
+    margin: 0; min-height: 100vh; display: flex; flex-direction: column; align-items: center; overflow-x: hidden;
+    color: var(--text); font: 14px "Segoe UI", system-ui, sans-serif;
+  }
+
+  /* ---------- Fond « aurore » : taches de couleur qui dérivent lentement ---------- */
+  #aurora { position: fixed; inset: 0; z-index: -1; overflow: hidden; background: var(--bg); }
+  #aurora i { position: absolute; width: 60vmax; height: 60vmax; border-radius: 50%; filter: blur(90px); opacity: .32; }
+  #aurora i:nth-child(1) { background: var(--accent); top: -30vmax; left: -10vmax; animation: drift1 26s ease-in-out infinite alternate; }
+  #aurora i:nth-child(2) { background: color-mix(in srgb, var(--accent) 40%, #4d7cff); top: -20vmax; right: -25vmax; opacity: .22; animation: drift2 32s ease-in-out infinite alternate; }
+  #aurora i:nth-child(3) { background: color-mix(in srgb, var(--accent) 55%, #9b5cff); bottom: -40vmax; left: 20vmax; opacity: .16; animation: drift3 38s ease-in-out infinite alternate; }
+  :root.light #aurora i { opacity: .18; }
+  @keyframes drift1 { to { transform: translate(18vmax, 10vmax) scale(1.15); } }
+  @keyframes drift2 { to { transform: translate(-16vmax, 14vmax) scale(.9); } }
+  @keyframes drift3 { to { transform: translate(-12vmax, -12vmax) scale(1.2); } }
+  body.wall #aurora { display: none; }
+  body.wall { background-size: cover !important; background-position: center !important; }
+
+  /* ---------- En-tête ---------- */
+  #greeting { margin-top: 11vh; font-size: 15px; color: var(--muted); letter-spacing: .04em; animation: rise .6s ease-out both; }
+  #clock { font-size: 68px; font-weight: 200; letter-spacing: .02em; line-height: 1.1; animation: rise .6s .05s ease-out both; }
+  #clock .colon { animation: blink 2s steps(1) infinite; }
+  @keyframes blink { 50% { opacity: .35; } }
+  #date { color: var(--muted); margin-bottom: 26px; text-transform: capitalize; animation: rise .6s .1s ease-out both; }
+  @keyframes rise { from { opacity: 0; transform: translateY(12px); } }
+
+  form#search { width: min(620px, 90vw); animation: rise .6s .15s ease-out both; }
+  #q {
+    width: 100%; padding: 15px 22px; font: inherit; font-size: 16px; color: var(--text);
+    background: var(--card); border: 1px solid var(--border); border-radius: 28px; outline: 0;
+    box-shadow: 0 8px 30px rgba(0,0,0,.25); transition: border-color .2s, box-shadow .2s;
+  }
+  #q:focus { border-color: var(--accent); box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 22%, transparent), 0 10px 34px rgba(0,0,0,.3); }
+
+  /* ---------- Tuiles ---------- */
+  #dial {
+    display: grid; grid-template-columns: repeat(auto-fill, 112px); gap: 14px; justify-content: center;
+    width: min(760px, 92vw); margin-top: 38px;
+  }
+  body.wall #greeting, body.wall #clock, body.wall #date { text-shadow: 0 2px 12px rgba(0,0,0,.6); color: #fff; }
+  body.wall .tile { background: color-mix(in srgb, var(--card) 78%, transparent); backdrop-filter: blur(10px); }
+  .tile {
+    position: relative; display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 18px 8px 14px;
+    background: var(--card); border: 1px solid var(--border); border-radius: 14px;
+    color: var(--text); text-decoration: none; cursor: pointer;
+    transition: transform .18s cubic-bezier(.2,.8,.3,1.3), border-color .18s, box-shadow .18s;
+    animation: tileIn .45s cubic-bezier(.2,.8,.3,1.2) both; animation-delay: calc(var(--i) * 35ms + .2s);
+  }
+  @keyframes tileIn { from { opacity: 0; transform: translateY(14px) scale(.94); } }
+  .tile:hover, .tile:focus-visible {
+    transform: translateY(-4px); border-color: var(--accent); outline: 0;
+    box-shadow: 0 10px 26px color-mix(in srgb, var(--accent) 22%, transparent);
+  }
+  .tile:hover img { transform: scale(1.1) rotate(-3deg); }
+  .tile:active { transform: translateY(-1px) scale(.97); }
+  .tile img { width: 36px; height: 36px; border-radius: 8px; transition: transform .2s; pointer-events: none; }
+  .tile span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+  .tile.dragging { opacity: .35; }
+  .tile.drop-before { box-shadow: -4px 0 0 var(--accent); }
+  .tile.add { border-style: dashed; color: var(--muted); justify-content: center; background: transparent; }
+  .tile.add:hover { color: var(--accent); }
+  .tile.add svg { width: 30px; height: 30px; stroke: currentColor; fill: none; stroke-width: 1.8; stroke-linecap: round; }
+
+  /* ---------- Menu clic droit + fenêtre de modification (dans la page) ---------- */
+  #menu { position: fixed; z-index: 20; min-width: 190px; padding: 4px; border-radius: 10px; background: var(--card);
+    border: 1px solid var(--border); box-shadow: 0 12px 32px rgba(0,0,0,.4); animation: pop .12s ease-out; }
+  #menu button { display: flex; width: 100%; padding: 8px 12px; border: 0; background: none; color: var(--text);
+    font: inherit; text-align: left; border-radius: 6px; cursor: pointer; }
+  #menu button:hover { background: color-mix(in srgb, var(--accent) 14%, transparent); }
+  #menu button.danger { color: #ff6b6b; }
+  @keyframes pop { from { opacity: 0; transform: scale(.96); } }
+  #modal { position: fixed; inset: 0; z-index: 30; display: grid; place-items: center; background: rgba(0,0,0,.45);
+    backdrop-filter: blur(3px); animation: fade .15s ease-out; }
+  @keyframes fade { from { opacity: 0; } }
+  #modal form { width: min(380px, 92vw); padding: 20px; border-radius: 14px; background: var(--card); border: 1px solid var(--border);
+    box-shadow: 0 20px 60px rgba(0,0,0,.5); display: flex; flex-direction: column; gap: 12px; animation: pop .18s ease-out; }
+  #modal h2 { margin: 0; font-size: 16px; display: flex; align-items: center; gap: 12px; }
+  #modal .prev { width: 40px; height: 40px; border-radius: 10px; background: var(--bg); border: 1px solid var(--border);
+    display: grid; place-items: center; }
+  #modal .prev img { width: 26px; height: 26px; }
+  #modal label { font-size: 12px; color: var(--muted); display: block; margin-bottom: 5px; }
+  #modal input { width: 100%; padding: 9px 11px; border-radius: 8px; border: 1px solid var(--border); background: var(--bg);
+    color: var(--text); font: inherit; outline: 0; }
+  #modal input:focus { border-color: var(--accent); }
+  #modal .err { color: #ff6b6b; font-size: 12px; min-height: 15px; }
+  #modal .row { display: flex; justify-content: flex-end; gap: 8px; }
+  #modal button { padding: 8px 16px; border-radius: 8px; border: 0; font: inherit; cursor: pointer; background: var(--border); color: var(--text); }
+  #modal button.primary { background: var(--accent); color: #fff; font-weight: 600; }
+
+  footer { margin-top: auto; padding: 20px; color: var(--muted); font-size: 12px; animation: fade 1s .6s both; }
+  @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
+</style>
+</head>
+<body>
+  <div id="aurora" aria-hidden="true"><i></i><i></i><i></i></div>
+  <div id="greeting"></div>
+  <div id="clock"></div>
+  <div id="date"></div>
+  <form id="search"><input id="q" name="q" autofocus autocomplete="off" placeholder="Rechercher sur le web" aria-label="Recherche"></form>
+  <nav id="dial" aria-label="Accès rapide"></nav>
+  <footer>Clic droit sur une tuile pour la modifier · glisser pour réorganiser · Ctrl+T nouvel onglet</footer>
+<script>/*NYX_THEMES*/</script>
+<script>
+  // La config est injectée par Rust à la place du commentaire ci-dessous.
+  const config = /*NYX_CONFIG*/null || { speed_dial: [], search_engine: 'https://duckduckgo.com/?q=%s', accent_color: '#ff2e63', theme: 'nuit' };
+  const $ = (s) => document.querySelector(s);
+  const send = (msg) => window.ipc && window.ipc.postMessage(JSON.stringify(msg));
+  const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const hostOf = (u) => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch { return ''; } };
+  const letter = (n) => 'data:image/svg+xml,' + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="7" fill="#3a3a4e"/><text x="16" y="22" font-size="17" font-family="Segoe UI,sans-serif" font-weight="700" fill="#fff" text-anchor="middle">${esc((n || '?')[0]).toUpperCase()}</text></svg>`);
+  // Logo automatique : Google (64 px), sinon DuckDuckGo, sinon la lettre
+  const logo = (url, name) => {
+    const host = hostOf(url);
+    return `<img alt="" src="https://www.google.com/s2/favicons?domain=${encodeURIComponent(host)}&sz=64"
+      onerror="if(!this.dataset.r){this.dataset.r=1;this.src='https://icons.duckduckgo.com/ip3/${host}.ico'}else{this.onerror=null;this.src='${letter(name)}'}">`;
+  };
+  const nameFromHost = (host) => host.split('.').slice(0, -1).filter(p => p !== 'www').slice(-2).reverse()
+    .map(p => p.charAt(0).toUpperCase() + p.slice(1)).join(' ') || host;
+  const normalizeUrl = (u) => {
+    u = u.trim(); if (!u) return '';
+    if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(u)) u = 'https://' + u;
+    try { const p = new URL(u); return /^https?:$/.test(p.protocol) && p.hostname.includes('.') ? p.href : ''; } catch { return ''; }
+  };
+
+  nyxApplyTheme(config.theme, config.accent_color);
+
+  // Fond d'écran : adresse web telle quelle, fichier local servi par Nyx sur /wallpaper
+  if (config.wallpaper) {
+    const src = /^https?:\/\//.test(config.wallpaper) ? config.wallpaper : '/wallpaper?' + Date.now();
+    document.body.style.background = `linear-gradient(rgba(0,0,0,.25), rgba(0,0,0,.45)), url("${src.replace(/"/g, '%22')}")`;
+    document.body.classList.add('wall');
+  }
+
+  // ---------- Tuiles ----------
+  let tiles = config.speed_dial.slice();
+  const save = () => send({ cmd: 'speed_dial_save', list: tiles });
+
+  function render(animate = true) {
+    $('#dial').innerHTML = tiles.map((t, i) => `
+      <a class="tile" href="${esc(t.url)}" data-i="${i}" draggable="true" style="--i:${animate ? i : 0};${animate ? '' : 'animation:none'}">
+        ${logo(t.url, t.name)}<span>${esc(t.name)}</span></a>`).join('') +
+      `<button class="tile add" id="add" style="--i:${animate ? tiles.length : 0};${animate ? '' : 'animation:none'}" title="Ajouter un site" aria-label="Ajouter un site">
+        <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg><span>Ajouter</span></button>`;
+  }
+  render();
+
+  // Menu clic droit sur une tuile
+  const closeMenu = () => { const m = $('#menu'); if (m) m.remove(); };
+  document.addEventListener('contextmenu', (e) => {
+    const tile = e.target.closest('.tile[data-i]');
+    closeMenu();
+    if (!tile) return;
+    e.preventDefault();
+    const i = Number(tile.dataset.i);
+    const menu = document.createElement('div');
+    menu.id = 'menu';
+    menu.innerHTML = `<button data-a="open">Ouvrir</button><button data-a="tab">Ouvrir dans un nouvel onglet</button>
+      <button data-a="edit">Modifier…</button><button data-a="delete" class="danger">Supprimer</button>`;
+    document.body.appendChild(menu);
+    menu.style.left = Math.min(e.clientX, innerWidth - menu.offsetWidth - 8) + 'px';
+    menu.style.top = Math.min(e.clientY, innerHeight - menu.offsetHeight - 8) + 'px';
+    menu.onclick = (ev) => {
+      const a = ev.target.dataset.a; closeMenu();
+      if (a === 'open') location.href = tiles[i].url;
+      if (a === 'tab') window.open(tiles[i].url, '_blank');
+      if (a === 'edit') openEditor(i);
+      if (a === 'delete') { tiles.splice(i, 1); render(false); save(); }
+    };
+  });
+  document.addEventListener('click', (e) => {
+    if (!e.target.closest('#menu')) closeMenu();
+    if (e.target.closest('#add')) openEditor(-1);
+  });
+
+  // Fenêtre « ajouter / modifier » (i = -1 : ajout)
+  function openEditor(i) {
+    const t = i >= 0 ? tiles[i] : { name: '', url: '' };
+    let nameTouched = !!t.name;
+    const modal = document.createElement('div');
+    modal.id = 'modal';
+    modal.innerHTML = `<form autocomplete="off">
+      <h2><span class="prev"></span>${i >= 0 ? 'Modifier la tuile' : 'Ajouter une tuile'}</h2>
+      <div><label for="m-url">Adresse du site</label><input id="m-url" value="${esc(t.url)}" placeholder="ex : twitch.tv" spellcheck="false"></div>
+      <div><label for="m-name">Nom</label><input id="m-name" value="${esc(t.name)}" placeholder="Trouvé automatiquement" spellcheck="false"></div>
+      <div class="err"></div>
+      <div class="row"><button type="button" class="cancel">Annuler</button><button class="primary">${i >= 0 ? 'Enregistrer' : 'Ajouter'}</button></div>
+    </form>`;
+    document.body.appendChild(modal);
+    const url = modal.querySelector('#m-url'), name = modal.querySelector('#m-name');
+    let lastHost = null;
+    const preview = () => {
+      const host = hostOf(normalizeUrl(url.value));
+      if (!nameTouched) name.value = host ? nameFromHost(host) : '';
+      if (host !== lastHost) { lastHost = host; modal.querySelector('.prev').innerHTML = host ? logo('https://' + host, name.value) : ''; }
+    };
+    preview();
+    url.addEventListener('input', preview);
+    name.addEventListener('input', () => { nameTouched = name.value.trim() !== ''; });
+    const close = () => modal.remove();
+    modal.addEventListener('mousedown', (e) => { if (e.target === modal) close(); });
+    modal.querySelector('.cancel').onclick = close;
+    modal.addEventListener('keydown', (e) => { if (e.key === 'Escape') close(); });
+    modal.querySelector('form').addEventListener('submit', (e) => {
+      e.preventDefault();
+      const u = normalizeUrl(url.value);
+      if (!u) { modal.querySelector('.err').textContent = 'Adresse invalide (exemple : youtube.com)'; url.focus(); return; }
+      const entry = { name: name.value.trim() || nameFromHost(hostOf(u)), url: u };
+      if (i >= 0) tiles[i] = entry; else tiles.push(entry);
+      close(); render(false); save();
+    });
+    setTimeout(() => { url.focus(); url.select(); }, 20);
+  }
+
+  // Glisser-déposer pour réorganiser
+  let dragFrom = null;
+  $('#dial').addEventListener('dragstart', (e) => {
+    const t = e.target.closest('.tile[data-i]'); if (!t) return;
+    dragFrom = Number(t.dataset.i); t.classList.add('dragging');
+    e.dataTransfer.effectAllowed = 'move';
+  });
+  $('#dial').addEventListener('dragover', (e) => {
+    const t = e.target.closest('.tile[data-i]'); if (dragFrom === null || !t) return;
+    e.preventDefault();
+    document.querySelectorAll('.drop-before').forEach(x => x.classList.remove('drop-before'));
+    t.classList.add('drop-before');
+  });
+  $('#dial').addEventListener('drop', (e) => {
+    const t = e.target.closest('.tile[data-i]'); if (dragFrom === null || !t) return;
+    e.preventDefault();
+    const to = Number(t.dataset.i);
+    const [moved] = tiles.splice(dragFrom, 1);
+    tiles.splice(to > dragFrom ? to - 1 : to, 0, moved);
+    dragFrom = null; render(false); save();
+  });
+  $('#dial').addEventListener('dragend', () => { dragFrom = null; document.querySelectorAll('.dragging,.drop-before').forEach(x => x.classList.remove('dragging', 'drop-before')); });
+
+  // ---------- Recherche ----------
+  $('#search').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const q = $('#q').value.trim();
+    if (!q) return;
+    const isUrl = /^[a-z]+:\/\//i.test(q) || (/\./.test(q) && !/\s/.test(q));
+    location.href = isUrl ? (/^[a-z]+:\/\//i.test(q) ? q : 'https://' + q)
+                          : config.search_engine.replace('%s', encodeURIComponent(q));
+  });
+
+  // ---------- Heure, date, salutation ----------
+  const tick = () => {
+    const now = new Date();
+    const [h, m] = now.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }).split(':');
+    $('#clock').innerHTML = `${h}<span class="colon">:</span>${m}`;
+    $('#date').textContent = now.toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' });
+    const hour = now.getHours();
+    $('#greeting').textContent = hour < 5 ? 'Bonne nuit' : hour < 18 ? 'Bonjour' : 'Bonsoir';
+  };
+  tick(); setInterval(tick, 5000);
+</script>
+</body>
+</html>

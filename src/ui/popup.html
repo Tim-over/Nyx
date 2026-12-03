@@ -1,0 +1,177 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Nyx</title>
+<style>
+  :root { --accent: #ff2e63; --bg: #12121a; --bg-2: #1a1a25; --bg-3: #242432; --text: #e8e8f0; --muted: #8a8aa0; --border: #2c2c3c; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: var(--bg-2); color: var(--text);
+    font: 13px "Segoe UI", system-ui, sans-serif; user-select: none; }
+  body { border: 1px solid var(--border); }
+  button { font: inherit; color: inherit; background: none; border: 0; cursor: pointer; }
+  svg { width: 15px; height: 15px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+  @media (prefers-reduced-motion: no-preference) {
+    body { animation: pop .14s ease-out; }
+    @keyframes pop { from { opacity: 0; transform: scale(.97); } }
+  }
+
+  /* ---------- Menu contextuel ---------- */
+  #menu { padding: 4px; }
+  .mi { display: flex; align-items: center; gap: 10px; width: 100%; height: 32px; padding: 0 10px; border-radius: 6px; text-align: left; }
+  .mi:hover, .mi:focus-visible { background: var(--bg-3); outline: 0; }
+  .mi.danger { color: #ff6b6b; }
+  .mi.danger:hover { background: rgba(255, 80, 80, .14); }
+  .mi .key { margin-left: auto; color: var(--muted); font-size: 11px; }
+  .sep { height: 1px; background: var(--border); margin: 4px 6px; }
+
+  /* ---------- Formulaire (ajouter / modifier) ---------- */
+  #form { padding: 18px 20px; display: flex; flex-direction: column; gap: 12px; height: 100%; }
+  h1 { margin: 0; font-size: 16px; font-weight: 600; display: flex; align-items: center; gap: 12px; }
+  #preview { width: 40px; height: 40px; border-radius: 10px; background: var(--bg); border: 1px solid var(--border);
+    display: grid; place-items: center; overflow: hidden; flex: none; transition: transform .2s; }
+  #preview.pulse { transform: scale(1.12); }
+  #preview img { width: 26px; height: 26px; }
+  label { display: block; font-size: 12px; color: var(--muted); margin-bottom: 5px; }
+  input[type=text] { width: 100%; padding: 9px 11px; border-radius: 8px; border: 1px solid var(--border);
+    background: var(--bg); color: var(--text); font: inherit; outline: 0; user-select: text; transition: border-color .15s, box-shadow .15s; }
+  input[type=text]:focus { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 25%, transparent); }
+  .kinds { display: flex; gap: 8px; }
+  .kind { flex: 1; padding: 8px; border-radius: 8px; border: 1px solid var(--border); text-align: left; }
+  .kind b { display: block; font-size: 12px; }
+  .kind span { font-size: 11px; color: var(--muted); }
+  .kind.sel { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, transparent); }
+  .error { color: #ff6b6b; font-size: 12px; min-height: 16px; }
+  .actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: auto; }
+  .btn { padding: 8px 16px; border-radius: 8px; background: var(--bg-3); }
+  .btn:hover { filter: brightness(1.15); }
+  .btn.primary { background: var(--accent); color: #fff; font-weight: 600; }
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script>/*NYX_THEMES*/</script>
+<script>
+// Fenêtre flottante générique : menu contextuel ou formulaire « ajouter / modifier ».
+// Les données sont injectées par Rust à la place du commentaire ci-dessous.
+const data = /*NYX_POPUP*/null;
+const send = (msg) => window.ipc.postMessage(JSON.stringify(msg));
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+nyxApplyTheme(data.theme, data.accent);
+
+const ICONS = {
+  open: '<path d="M14 3h7v7M10 14 21 3M21 14v7H3V3h7"/>',
+  tab: '<rect x="3" y="5" width="18" height="15" rx="2"/><path d="M3 9h18"/>',
+  panel: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/>',
+  edit: '<path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/>',
+  delete: '<path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14"/>',
+  add: '<path d="M12 5v14M5 12h14"/>',
+  reload: '<path d="M21 12a9 9 0 1 1-3-6.7L21 8"/><path d="M21 3v5h-5"/>',
+  copy: '<rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/>',
+  close: '<path d="M18 6 6 18M6 6l12 12"/>',
+};
+const icon = (name) => `<svg viewBox="0 0 24 24">${ICONS[name] || ''}</svg>`;
+
+// Logo d'un site, trouvé automatiquement à partir de son adresse
+const hostOf = (u) => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch { return ''; } };
+const favicon = (host) => `https://www.google.com/s2/favicons?domain=${encodeURIComponent(host)}&sz=64`;
+const fallbackIcon = (host) => `https://icons.duckduckgo.com/ip3/${host}.ico`;
+// « youtube.com » -> « Youtube », « music.apple.com » -> « Music Apple »
+const nameFromHost = (host) => host.split('.').slice(0, -1).filter(p => p !== 'www').slice(-2).reverse()
+  .map(p => p.charAt(0).toUpperCase() + p.slice(1)).join(' ') || host;
+const normalizeUrl = (u) => {
+  u = u.trim();
+  if (!u) return '';
+  if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(u)) u = 'https://' + u;
+  try { const p = new URL(u); return /^https?:$/.test(p.protocol) && p.hostname.includes('.') ? p.href : ''; } catch { return ''; }
+};
+
+// ---------- Menu ----------
+function renderMenu() {
+  root.innerHTML = '<div id="menu" role="menu">' + data.items.map(it => it.sep
+    ? '<div class="sep"></div>'
+    : `<button class="mi ${it.danger ? 'danger' : ''}" role="menuitem" data-id="${esc(it.id)}">${icon(it.icon)}${esc(it.label)}${it.key ? `<span class="key">${esc(it.key)}</span>` : ''}</button>`).join('') + '</div>';
+  root.addEventListener('click', (e) => {
+    const b = e.target.closest('[data-id]');
+    if (b) send({ cmd: 'select', id: b.dataset.id });
+  });
+  // Navigation au clavier
+  const items = [...root.querySelectorAll('.mi')];
+  let i = -1;
+  window.addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      i = (i + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
+      items[i].focus();
+    }
+  });
+}
+
+// ---------- Formulaire ----------
+function renderForm() {
+  const f = data.form;
+  let kind = f.kind || 'shortcut';
+  let nameTouched = !!f.name; // nom tapé à la main : on ne le remplace plus automatiquement
+  root.innerHTML = `<form id="form" autocomplete="off">
+    <h1><span id="preview"></span><span>${esc(f.title)}</span></h1>
+    <div><label for="url">Adresse du site</label><input type="text" id="url" value="${esc(f.url)}" placeholder="ex : twitch.tv" spellcheck="false"></div>
+    <div><label for="name">Nom</label><input type="text" id="name" value="${esc(f.name)}" placeholder="Trouvé automatiquement" spellcheck="false"></div>
+    ${f.chooseKind ? `<div class="kinds">
+      <button type="button" class="kind" data-kind="shortcut"><b>Raccourci</b><span>Ouvre le site dans un onglet</span></button>
+      <button type="button" class="kind" data-kind="panel"><b>Panneau web</b><span>S'ouvre à côté de la page</span></button></div>` : ''}
+    <div class="error" id="error"></div>
+    <div class="actions"><button type="button" class="btn" id="cancel">Annuler</button><button type="submit" class="btn primary">${f.mode === 'add' ? 'Ajouter' : 'Enregistrer'}</button></div>
+  </form>`;
+  const $ = (s) => root.querySelector(s);
+  const refreshKinds = () => root.querySelectorAll('.kind').forEach(k => k.classList.toggle('sel', k.dataset.kind === kind));
+  refreshKinds();
+
+  // Aperçu du logo : mis à jour pendant la saisie de l'adresse
+  let lastHost = null;
+  const updatePreview = () => {
+    const host = hostOf(normalizeUrl($('#url').value));
+    if (!nameTouched) $('#name').value = host ? nameFromHost(host) : '';
+    if (host === lastHost) return;
+    lastHost = host;
+    const p = $('#preview');
+    p.innerHTML = host ? `<img alt="" src="${favicon(host)}">` : icon('add');
+    // Logo introuvable : DuckDuckGo, puis la première lettre du nom
+    const img = p.querySelector('img');
+    if (img) img.onerror = () => {
+      if (!img.dataset.retry) { img.dataset.retry = '1'; img.src = fallbackIcon(host); }
+      else p.innerHTML = `<b style="font-size:18px">${esc((nameFromHost(host)[0] || '?').toUpperCase())}</b>`;
+    };
+    p.classList.add('pulse'); setTimeout(() => p.classList.remove('pulse'), 200);
+  };
+  updatePreview();
+  $('#url').addEventListener('input', updatePreview);
+  $('#name').addEventListener('input', () => { nameTouched = $('#name').value.trim() !== ''; });
+  root.addEventListener('click', (e) => {
+    const k = e.target.closest('[data-kind]');
+    if (k) { kind = k.dataset.kind; refreshKinds(); }
+  });
+  $('#cancel').onclick = () => send({ cmd: 'close' });
+  $('#form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const url = normalizeUrl($('#url').value);
+    if (!url) { $('#error').textContent = 'Adresse invalide (exemple : youtube.com)'; $('#url').focus(); return; }
+    const name = $('#name').value.trim() || nameFromHost(hostOf(url));
+    send({ cmd: 'save', url, name, kind });
+  });
+  setTimeout(() => { $('#url').focus(); $('#url').select(); }, 30);
+}
+
+const root = document.getElementById('root');
+data.kind === 'menu' ? renderMenu() : renderForm();
+
+window.addEventListener('keydown', (e) => { if (e.key === 'Escape') send({ cmd: 'close' }); });
+document.addEventListener('contextmenu', (e) => { if (!e.target.closest('input')) e.preventDefault(); });
+
+// Fermeture quand on clique ailleurs (seulement après avoir eu le focus une fois)
+let hadFocus = false;
+window.addEventListener('focus', () => { hadFocus = true; });
+window.addEventListener('blur', () => { if (hadFocus) send({ cmd: 'close' }); });
+requestAnimationFrame(() => requestAnimationFrame(() => send({ cmd: 'shown' })));
+</script>
+</body>
+</html>
