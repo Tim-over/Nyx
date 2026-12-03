@@ -51,6 +51,18 @@ pub fn listen(on_open: impl Fn(String) + Send + 'static) {
     });
 }
 
+/// Après une mise à jour, la nouvelle version attend que l'ancienne soit fermée
+/// (sinon elle croirait qu'un Nyx tourne déjà et lui passerait la main).
+pub fn wait_until_free(timeout: Duration) {
+    let start = std::time::Instant::now();
+    while start.elapsed() < timeout {
+        if TcpListener::bind(address()).is_ok() {
+            return; // le port est libre : l'ancienne version est fermée
+        }
+        std::thread::sleep(Duration::from_millis(150));
+    }
+}
+
 /// Convertit un argument de ligne de commande en URL ouvrable (ou rien).
 pub fn arg_to_url(arg: &str) -> Option<String> {
     let arg = arg.trim().trim_matches('"');

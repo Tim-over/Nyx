@@ -115,6 +115,26 @@ Pas besoin de droits administrateur.
 
 Pour simplement l'essayer sans l'installer : `cargo run --release`.
 
+### Mises à jour automatiques (GitHub)
+
+Nyx se met à jour tout seul depuis https://github.com/Tim-over/Nyx :
+
+1. **À chaque push sur `main`**, la GitHub Action `.github/workflows/release.yml` compile Nyx
+   sous Windows et publie une **Release** `vX.Y.Z` avec `Nyx.exe`, l'installateur et leurs
+   empreintes SHA-256 (onglet *Actions* du dépôt pour suivre la compilation, ~5 min).
+2. **Au lancement**, Nyx demande à GitHub la dernière Release. Si elle est plus récente,
+   il la télécharge en arrière-plan, **vérifie son empreinte** (fichier corrompu = refusé),
+   la met en place et affiche « Redémarrer maintenant ». Sans redémarrage, la nouvelle
+   version sera là au prochain lancement. Les onglets sont rouverts après la mise à jour.
+
+**Pour publier une mise à jour** : augmenter `version` dans `Cargo.toml` (ex. 0.7.0 → 0.7.1),
+puis commit + push. Une version déjà publiée n'est pas republiée (un push sans changement
+de version ne déclenche donc pas de mise à jour).
+
+Réglages > Mises à jour : désactiver la vérification, changer de dépôt, « Vérifier maintenant ».
+Le dépôt doit être **public** (sinon GitHub ne montre pas les Releases sans connexion).
+Une version lancée avec `cargo run` ne se remplace jamais elle-même.
+
 ### Créer un installateur à partager (Nyx-Setup.exe)
 
 ```powershell
@@ -181,6 +201,7 @@ src/
 ├── wintrack.rs    Progression / pause / annulation des téléchargements (Windows)
 ├── menus.rs       Menus clic droit et fenêtre « Ajouter / Modifier »
 ├── devtools.rs    Outils de développement ancrés à droite
+├── updater.rs     Mises à jour automatiques depuis les Releases GitHub
 └── ui/
     ├── ui.html    Interface : onglets, barre d'outils, barre latérale, panneaux
     ├── home.html  Page d'accueil

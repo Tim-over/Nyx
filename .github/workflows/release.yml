@@ -1,0 +1,85 @@
+# Compile Nyx sous Windows et publie une « Release » GitHub à chaque push sur main.
+#
+# La version vient de Cargo.toml (ligne `version = "x.y.z"`) :
+#   - nouvelle version  -> compilation + Release vx.y.z (Nyx.exe, empreintes, installateur)
+#   - version déjà publiée -> rien (on ne republie pas la même version)
+# Nyx regarde la dernière Release au lancement et se met à jour tout seul.
+#
+# Pour publier une mise à jour : augmenter la version dans Cargo.toml, commit, push.
+
+name: Release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch: # bouton « Run workflow » dans l'onglet Actions
+
+permissions:
+  contents: write # nécessaire pour créer la Release
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Lire la version et vérifier si elle est déjà publiée
+        id: version
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(grep -m1 '^version' Cargo.toml | sed -E 's/.*"(.*)".*/\1/')
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          if gh release view "v$version" > /dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::La version $version est déjà publiée : augmentez la version dans Cargo.toml pour publier une mise à jour."
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Installer Rust
+        if: steps.version.outputs.exists == 'false'
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache de compilation
+        if: steps.version.outputs.exists == 'false'
+        uses: Swatinem/rust-cache@v2
+
+      - name: Compiler Nyx (version optimisée)
+        if: steps.version.outputs.exists == 'false'
+        run: cargo build --release
+
+      - name: Créer l'installateur (Inno Setup)
+        if: steps.version.outputs.exists == 'false'
+        shell: pwsh
+        run: |
+          choco install innosetup -y --no-progress
+          $iscc = Get-ChildItem "C:\Program Files*\Inno Setup*\ISCC.exe" | Select-Object -First 1
+          if (-not $iscc) { throw "ISCC.exe introuvable" }
+          & $iscc.FullName "/DMyAppVersion=${{ steps.version.outputs.version }}" nyx.iss
+          if ($LASTEXITCODE -ne 0) { throw "Inno Setup a échoué" }
+
+      - name: Préparer les fichiers et leurs empreintes SHA-256
+        if: steps.version.outputs.exists == 'false'
+        shell: pwsh
+        run: |
+          $v = "${{ steps.version.outputs.version }}"
+          Copy-Item target\release\nyx-browser.exe dist\Nyx.exe
+          foreach ($f in @("Nyx.exe", "Nyx-Setup-$v.exe")) {
+            $hash = (Get-FileHash "dist\$f" -Algorithm SHA256).Hash.ToLower()
+            "$hash  $f" | Out-File -Encoding ascii -NoNewline "dist\$f.sha256"
+          }
+          Get-ChildItem dist
+
+      - name: Publier la Release
+        if: steps.version.outputs.exists == 'false'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          v="${{ steps.version.outputs.version }}"
+          gh release create "v$v" \
+            "dist/Nyx.exe" "dist/Nyx.exe.sha256" \
+            "dist/Nyx-Setup-$v.exe" "dist/Nyx-Setup-$v.exe.sha256" \
+            --title "Nyx $v" --generate-notes

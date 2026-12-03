@@ -22,6 +22,7 @@ mod devtools;
 mod downloads;
 mod instance;
 mod menus;
+mod updater;
 #[cfg(all(windows, feature = "native"))]
 mod netblock;
 #[cfg(all(windows, feature = "native"))]
@@ -48,6 +49,7 @@ use wry::{
 // ---- Dimensions de l'interface (en pixels logiques) ----
 const TOP_BAR_HEIGHT: f64 = 84.0; // barre d'onglets + barre d'outils
 const BOOKMARKS_BAR_HEIGHT: f64 = 30.0; // barre de favoris (si affichée)
+const INFOBAR_HEIGHT: f64 = 38.0; // barre d'information (« mise à jour prête »…)
 const SIDEBAR_WIDTH: f64 = 56.0; // barre latérale gauche
 const LIST_PANEL_WIDTH: f64 = 340.0; // panneaux favoris, historique, réglages
 const WEB_PANEL_WIDTH: f64 = 440.0; // panneaux web (musique, Finance, Claude, ChatGPT…)
@@ -115,6 +117,8 @@ enum UserEvent {
     DownloadsUi(String),
     /// Message JSON venant d'un menu clic droit ou de la fenêtre « Ajouter / Modifier ».
     PopupUi(String),
+    /// Résultat d'une vérification de mise à jour.
+    Update(updater::UpdateEvent),
 }
 
 /// Événements de téléchargement (envoyés par wry ou, sous Windows, par wintrack.rs).
@@ -209,16 +213,29 @@ struct Browser {
     devtools_port: Option<u16>,
     /// Une vidéo (ou une page) est en plein écran : la page couvre tout l'écran.
     fullscreen: bool,
+    /// Barre d'information affichée sous la barre d'outils (texte + bouton), ou rien.
+    infobar: Option<Value>,
+    /// Installateur téléchargé quand Nyx ne peut pas se remplacer lui-même.
+    pending_setup: Option<PathBuf>,
 }
 
 fn main() {
     // URL passées en argument (lien cliqué, fichier ouvert avec Nyx…)
     let args: Vec<String> = std::env::args().skip(1).filter_map(|a| instance::arg_to_url(&a)).collect();
 
+    // Chemin de Nyx mémorisé avant toute mise à jour (voir updater.rs)
+    updater::init();
+
+    // Relancé après une mise à jour : on attend que l'ancienne version soit fermée
+    if std::env::args().any(|a| a == "--updated") {
+        instance::wait_until_free(Duration::from_secs(10));
+    }
+
     // Nyx est déjà ouvert ? On lui transmet les URL et on s'arrête là.
     if instance::forward_to_running(&args) {
         return;
     }
+    updater::cleanup_old_version();
 
     let event_loop: EventLoop<UserEvent> = EventLoopBuilder::with_user_event().build();
     let proxy = event_loop.create_proxy();
@@ -291,6 +308,8 @@ fn main() {
         popup_request: None,
         dock: None,
         fullscreen: false,
+        infobar: None,
+        pending_setup: None,
         // Fixé au démarrage : le moteur ne peut pas changer ses options en cours de route
         devtools_port: devtools::pick_port(config.devtools_docked),
     };
@@ -307,6 +326,10 @@ fn main() {
     }
     if browser.tabs.is_empty() {
         browser.new_tab(None, false);
+    }
+    // Mise à jour : vérification discrète en arrière-plan
+    if config.auto_update {
+        updater::check_in_background(config.update_repo.clone(), browser.proxy.clone(), false);
     }
 
     event_loop.run(move |event, target, control_flow| {
@@ -420,6 +443,7 @@ fn main() {
                 browser.panel_titles.insert(id, title);
             }
             Event::UserEvent(UserEvent::External(url)) => browser.open_external(url),
+            Event::UserEvent(UserEvent::Update(update)) => browser.handle_update(update),
             _ => {}
         }
 
@@ -436,7 +460,9 @@ impl Browser {
 
     /// Hauteur de l'interface au-dessus des pages (avec ou sans barre de favoris).
     fn top_height(&self) -> f64 {
-        TOP_BAR_HEIGHT + if self.current_config().show_bookmarks_bar { BOOKMARKS_BAR_HEIGHT } else { 0.0 }
+        TOP_BAR_HEIGHT
+            + if self.current_config().show_bookmarks_bar { BOOKMARKS_BAR_HEIGHT } else { 0.0 }
+            + if self.infobar.is_some() { INFOBAR_HEIGHT } else { 0.0 }
     }
 
     /// Largeur du panneau ouvert (0 si aucun).
@@ -1171,6 +1197,50 @@ impl Browser {
         }
     }
 
+    // ------------------------------------------------------------------
+    // Mises à jour
+    // ------------------------------------------------------------------
+
+    fn handle_update(&mut self, event: updater::UpdateEvent) {
+        use updater::UpdateEvent;
+        match event {
+            UpdateEvent::UpToDate { manual } => {
+                if manual {
+                    self.notify(&format!("Nyx est à jour (version {})", updater::CURRENT_VERSION));
+                }
+            }
+            UpdateEvent::Ready { version } => self.set_infobar(Some(json!({
+                "text": format!("Nyx {version} est installé. Redémarrez pour en profiter (vos onglets seront rouverts)."),
+                "action": "update_restart",
+                "label": "Redémarrer maintenant",
+            }))),
+            UpdateEvent::SetupReady { version, path } => {
+                self.pending_setup = Some(path);
+                self.set_infobar(Some(json!({
+                    "text": format!("Nyx {version} est disponible. L'installation demande une autorisation Windows."),
+                    "action": "update_install",
+                    "label": "Installer",
+                })));
+            }
+            UpdateEvent::DevBuild { version } => {
+                self.notify(&format!("Version {version} disponible sur GitHub (version de développement : pas de mise à jour auto)"));
+            }
+            UpdateEvent::Failed { message, manual } => {
+                eprintln!("Mise à jour : {message}");
+                if manual {
+                    self.notify(&format!("Mise à jour : {message}"));
+                }
+            }
+        }
+    }
+
+    /// Affiche (ou retire) la barre d'information sous la barre d'outils.
+    fn set_infobar(&mut self, info: Option<Value>) {
+        self.infobar = info;
+        self.eval_ui("setInfobar", self.infobar.as_ref().unwrap_or(&Value::Null));
+        self.layout();
+    }
+
     /// Plein écran réel : la fenêtre couvre l'écran et la page couvre la fenêtre.
     fn set_fullscreen(&mut self, on: bool) {
         if on == self.fullscreen {
@@ -1544,6 +1614,27 @@ impl Browser {
                     let _ = self.window.drag_resize_window(direction);
                 }
             }
+            "update_check" => {
+                self.notify("Recherche de mise à jour…");
+                updater::check_in_background(self.current_config().update_repo, self.proxy.clone(), true);
+            }
+            "update_restart" => {
+                // Sauvegarde puis relance : la nouvelle version rouvre les mêmes onglets
+                self.save_all();
+                if updater::restart() {
+                    return true;
+                }
+                self.notify("Impossible de relancer Nyx : fermez-le et rouvrez-le");
+            }
+            "update_install" => {
+                if let Some(path) = self.pending_setup.clone() {
+                    self.save_all();
+                    if updater::run_setup(&path) {
+                        return true;
+                    }
+                }
+            }
+            "infobar_close" => self.set_infobar(None),
             "quit" => return true,
             _ => {}
         }
@@ -1696,7 +1787,10 @@ impl Browser {
     }
 
     fn push_config(&self) {
-        self.eval_ui("setConfig", &json!({ "config": self.current_config(), "dataDir": config::data_dir() }));
+        self.eval_ui(
+            "setConfig",
+            &json!({ "config": self.current_config(), "dataDir": config::data_dir(), "version": updater::CURRENT_VERSION }),
+        );
     }
 
     /// Favoris + historique pour les panneaux.

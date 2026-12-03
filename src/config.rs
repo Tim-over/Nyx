@@ -44,6 +44,10 @@ pub struct Config {
     pub devtools_docked: bool,
     /// Largeur du panneau des outils de développement.
     pub devtools_width: f64,
+    /// Vérifier les mises à jour sur GitHub au lancement.
+    pub auto_update: bool,
+    /// Dépôt GitHub où sont publiées les versions (Utilisateur/Projet).
+    pub update_repo: String,
     /// Panneaux web de la barre latérale (restent ouverts en arrière-plan).
     pub web_panels: Vec<Shortcut>,
     /// Largeur de chaque panneau, ajustable à la souris (identifiant -> pixels).
@@ -73,6 +77,8 @@ impl Default for Config {
             show_bookmarks_bar: true,
             devtools_docked: true,
             devtools_width: 480.0,
+            auto_update: true,
+            update_repo: "Tim-over/Nyx".into(),
             web_panels: vec![
                 sc("Google Finance", "https://www.google.com/finance/"),
                 sc("Claude", "https://claude.ai/new"),

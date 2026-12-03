@@ -160,14 +160,28 @@
   #bm-more:hover { background: var(--bg-3); color: var(--text); }
   #bm-empty { color: var(--muted); font-size: 12px; padding: 0 6px; }
   body.no-bmbar #bmbar { display: none; }
-  body.bmbar #panel { top: 114px; }
-  body.bmbar #loadbar { top: 112px; }
+  /* --top = hauteur de l'interface au-dessus des pages (calculée par updateTop()) */
+  #panel { top: var(--top, 84px) !important; }
+  #loadbar { top: calc(var(--top, 84px) - 2px) !important; }
 
   /* Outils de développement ancrés à droite : en-tête + poignée (la page DevTools est posée dessous) */
   #dock { position: fixed; top: 84px; right: 5px; bottom: 5px; width: 480px; background: var(--bg-2);
     border-left: 1px solid var(--border); display: flex; flex-direction: column; }
   body.maximized #dock { right: 0; bottom: 0; }
-  body.bmbar #dock { top: 114px; }
+  #dock { top: var(--top, 84px) !important; }
+
+  /* Barre d'information (mise à jour prête…) */
+  #infobar { position: fixed; left: 56px; right: 0; top: var(--info-top, 84px); height: 38px; z-index: 4;
+    display: flex; align-items: center; gap: 10px; padding: 0 8px 0 14px;
+    background: color-mix(in srgb, var(--accent) 16%, var(--bg-2)); border-bottom: 1px solid var(--border);
+    animation: infoIn .3s ease-out; }
+  @keyframes infoIn { from { opacity: 0; transform: translateY(-6px); } }
+  #infobar .txt { flex: 1; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  #infobar .ico { color: var(--accent); flex: none; }
+  #infobar .go { padding: 6px 14px; border-radius: 7px; background: var(--accent); color: #fff; font-weight: 600; flex: none; }
+  #infobar .go:hover { filter: brightness(1.12); }
+  #infobar .x { width: 28px; height: 28px; border-radius: 7px; display: grid; place-items: center; color: var(--muted); flex: none; }
+  #infobar .x:hover { background: var(--bg-3); color: var(--text); }
   #dock header { height: 30px; display: flex; align-items: center; gap: 6px; padding: 0 4px 0 12px; font-size: 12px; color: var(--muted);
     border-bottom: 1px solid var(--border); }
   #dock header b { color: var(--text); font-weight: 600; }
@@ -285,9 +299,11 @@
   @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
 
   #toast {
-    position: fixed; right: 16px; bottom: 16px; max-width: 360px; padding: 10px 14px;
+    /* En haut, dans la barre d'onglets : ailleurs, la page web la recouvrirait */
+    position: fixed; right: 150px; top: 5px; max-width: min(460px, 45vw); padding: 6px 14px; z-index: 60;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 12px;
     background: var(--bg-3); border-left: 3px solid var(--accent); border-radius: 8px;
-    box-shadow: 0 6px 24px rgba(0,0,0,.35); opacity: 0; transform: translateY(8px);
+    box-shadow: 0 6px 24px rgba(0,0,0,.35); opacity: 0; transform: translateY(-6px);
     transition: opacity .2s, transform .2s; pointer-events: none;
   }
   #toast.show { opacity: 1; transform: none; }
@@ -342,6 +358,12 @@
 
 <!-- Barre d'outils -->
 <div id="loadbar" aria-hidden="true"><i></i></div>
+<div id="infobar" class="hidden" role="status">
+  <svg class="ico" viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5M5 21h14"/></svg>
+  <span class="txt"></span>
+  <button class="go"></button>
+  <button class="x" title="Plus tard" aria-label="Fermer"><svg viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></svg></button>
+</div>
 <div id="toolbar">
   <button class="tool" data-cmd="back" title="Précédent (Alt+←)" aria-label="Précédent"><svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg></button>
   <button class="tool" data-cmd="forward" title="Suivant (Alt+→)" aria-label="Suivant"><svg viewBox="0 0 24 24"><path d="M9 18l6-6-6-6"/></svg></button>
@@ -442,10 +464,11 @@ window.nyx = {
     renderBookmarksBar();
     if (state.panel === 'bookmarks') renderPanel();
   },
-  setConfig({ config, dataDir }) {
-    state.config = config; state.dataDir = dataDir;
+  setConfig({ config, dataDir, version }) {
+    state.config = config; state.dataDir = dataDir; state.version = version;
     document.body.classList.toggle('bmbar', config.show_bookmarks_bar);
     document.body.classList.toggle('no-bmbar', !config.show_bookmarks_bar);
+    updateTop();
     applyTheme(config);
     renderSidebar();
     if (state.panel === 'settings') renderPanel();
@@ -462,6 +485,17 @@ window.nyx = {
   },
   focusAddress() { const a = $('#address'); a.focus(); a.select(); },
   setMaximized(max) { document.body.classList.toggle('maximized', max); },
+  // Barre d'information : { text, action, label } ou null
+  setInfobar(info) {
+    state.infobar = info;
+    $('#infobar').classList.toggle('hidden', !info);
+    if (info) {
+      $('#infobar .txt').textContent = info.text;
+      $('#infobar .go').textContent = info.label;
+      $('#infobar .go').onclick = () => send({ cmd: info.action });
+    }
+    updateTop();
+  },
   setDevtools({ open, host, width }) {
     $('#dock').classList.toggle('hidden', !open);
     if (open) { $('#dock').style.width = width + 'px'; $('#dock-host').textContent = host ? '· ' + host : ''; }
@@ -555,6 +589,15 @@ $('#address-wrap').addEventListener('submit', (e) => {
 $('#address').addEventListener('focus', (e) => e.target.select());
 $('#address').addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.target.value = state.url; e.target.blur(); } });
 $('#zoom-badge').onclick = () => send({ cmd: 'zoom', delta: 0 });
+
+// Hauteur de l'interface au-dessus des pages (même calcul que top_height() en Rust)
+function updateTop() {
+  const bm = state.config && state.config.show_bookmarks_bar ? 30 : 0;
+  const info = state.infobar ? 38 : 0;
+  document.body.style.setProperty('--info-top', (84 + bm) + 'px');
+  document.body.style.setProperty('--top', (84 + bm + info) + 'px');
+}
+$('#infobar .x').onclick = () => send({ cmd: 'infobar_close' });
 
 // Outils de développement ancrés -----------------------------------------
 $('#dock-close').onclick = () => send({ cmd: 'devtools_close' });
@@ -824,6 +867,12 @@ function renderSettings(body) {
         <small>Chemin complet d'une image sur le PC, ou adresse web. Vide = dégradé du thème.</small></div>
       <label class="check"><input type="checkbox" id="popout-btn" ${c.video_popout_button ? 'checked' : ''}> Bouton « Pop-up » sur les vidéos</label>
       <label class="check"><input type="checkbox" id="auto-popout" ${c.auto_popout ? 'checked' : ''}> Pop-up automatique quand je change d'onglet pendant une vidéo</label>
+      <div class="field"><span class="label">Mises à jour</span>
+        <small>Version installée : ${esc(state.version || '?')}</small></div>
+      <label class="check"><input type="checkbox" id="autoupdate-opt" ${c.auto_update ? 'checked' : ''}> Vérifier les mises à jour sur GitHub au lancement</label>
+      <div class="field"><label for="update-repo">Dépôt GitHub des versions</label>
+        <input type="text" id="update-repo" value="${esc(c.update_repo)}" spellcheck="false" placeholder="Utilisateur/Projet">
+        <div class="actions" style="margin:8px 0 0"><button class="btn" id="update-check">Vérifier maintenant</button></div></div>
       <label class="check"><input type="checkbox" id="devdock-opt" ${c.devtools_docked ? 'checked' : ''}> Outils de développement (F12) ancrés à droite de la page</label>
       <div class="field"><small>Windows. Ouvre un port de débogage local (127.0.0.1, inaccessible depuis le réseau). Prend effet au prochain démarrage.</small></div>
       <label class="check"><input type="checkbox" id="bmbar-opt" ${c.show_bookmarks_bar ? 'checked' : ''}> Afficher la barre de favoris (Ctrl+Maj+B)</label>
@@ -856,6 +905,8 @@ function renderSettings(body) {
     c.auto_popout = $('#auto-popout').checked;
     c.show_bookmarks_bar = $('#bmbar-opt').checked;
     c.devtools_docked = $('#devdock-opt').checked;
+    c.auto_update = $('#autoupdate-opt').checked;
+    c.update_repo = $('#update-repo').value.trim().replace(/^https?:\/\/github\.com\//, '').replace(/\/+$/, '');
     c.restore_session = $('#restore').checked;
     c.tab_sleep_minutes = Math.max(0, parseInt($('#sleep').value, 10) || 0);
     c.extra_blocked_domains = $('#extra').value.split('\n').map(s => s.trim()).filter(Boolean);
@@ -890,6 +941,7 @@ function renderSettings(body) {
     else if (el.id === 'clear-data') send({ cmd: 'clear_data' });
     else if (el.id === 'open-folder') send({ cmd: 'open_data_folder' });
     else if (el.id === 'default-browser') send({ cmd: 'default_browser' });
+    else if (el.id === 'update-check') send({ cmd: 'update_check' });
   };
 }
 
