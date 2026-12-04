@@ -7,6 +7,9 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::fs;
 use std::path::PathBuf;
 
+/// Version actuelle du format des réglages.
+pub const CONFIG_VERSION: u32 = 2;
+
 /// Nombre maximum d'entrées gardées dans l'historique.
 const HISTORY_LIMIT: usize = 1000;
 
@@ -41,7 +44,13 @@ pub struct Config {
     /// Afficher la barre de favoris sous la barre d'adresse.
     pub show_bookmarks_bar: bool,
     /// Outils de développement ancrés à droite (Windows ; ouvre un port de débogage local).
+    /// DÉSACTIVÉ par défaut : un port de débogage ouvert est une technique de vol de cookies
+    /// que les antivirus surveillent (Windows Defender a mis Nyx en quarantaine à cause de ça).
     pub devtools_docked: bool,
+    /// Version du format des réglages (sert aux migrations).
+    /// Absente d'un ancien fichier => 0 (et non la version actuelle), pour que la migration ait lieu.
+    #[serde(default)]
+    pub config_version: u32,
     /// Largeur du panneau des outils de développement.
     pub devtools_width: f64,
     /// Vérifier les mises à jour sur GitHub au lancement.
@@ -77,7 +86,8 @@ impl Default for Config {
             music_service: "https://open.spotify.com".into(),
             extra_blocked_domains: Vec::new(),
             show_bookmarks_bar: true,
-            devtools_docked: true,
+            devtools_docked: false,
+            config_version: CONFIG_VERSION,
             devtools_width: 480.0,
             auto_update: true,
             save_passwords: true,
@@ -108,6 +118,18 @@ impl Default for Config {
             ],
         }
     }
+}
+
+/// Charge les réglages et applique les migrations nécessaires (une seule fois).
+pub fn load_config() -> Config {
+    let mut cfg: Config = load("config.json");
+    if cfg.config_version < 2 {
+        // v2 : port de débogage coupé (déclenchait l'antivirus) ; réactivable dans les réglages
+        cfg.devtools_docked = false;
+        cfg.config_version = CONFIG_VERSION;
+        save("config.json", &cfg);
+    }
+    cfg
 }
 
 /// Entrée d'historique.
@@ -218,3 +240,22 @@ pub fn push_history(history: &mut Vec<HistoryEntry>, title: &str, url: &str) {
     history.insert(0, HistoryEntry { title: title.into(), url: url.into(), time });
     history.truncate(HISTORY_LIMIT);
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn old_config_is_migrated() {
+        // Fichier d'une ancienne version : pas de config_version, port de débogage activé
+        let old: Config = serde_json::from_str(r#"{"devtools_docked": true, "theme": "neon"}"#).unwrap();
+        assert_eq!(old.config_version, 0, "un ancien fichier doit être vu comme version 0");
+        assert!(old.devtools_docked);
+        assert_eq!(old.theme, "neon");
+        // Réglages neufs : déjà à jour, port coupé
+        let fresh = Config::default();
+        assert_eq!(fresh.config_version, CONFIG_VERSION);
+        assert!(!fresh.devtools_docked);
+    }
+}
+

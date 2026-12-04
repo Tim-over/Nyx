@@ -218,6 +218,8 @@ struct Browser {
     new_window_request: bool,
     /// Historique modifié depuis la dernière écriture sur le disque.
     history_dirty: bool,
+    /// Nyx doit se fermer (ex. : l'installateur de mise à jour vient d'être lancé).
+    quit_requested: bool,
     /// Outils de développement ancrés à droite (Windows).
     dock: Option<devtools::Dock>,
     /// Port de débogage local du moteur des onglets (None = ancrage indisponible).
@@ -227,20 +229,12 @@ struct Browser {
     /// Barre d'information affichée sous la barre d'outils (texte + bouton), ou rien.
     infobar: Option<Value>,
     /// Installateur téléchargé quand Nyx ne peut pas se remplacer lui-même.
-    pending_setup: Option<PathBuf>,
+    pending_release: Option<updater::Release>,
 }
 
 fn main() {
     // URL passées en argument (lien cliqué, fichier ouvert avec Nyx…)
     let args: Vec<String> = std::env::args().skip(1).filter_map(|a| instance::arg_to_url(&a)).collect();
-
-    // Chemin de Nyx mémorisé avant toute mise à jour (voir updater.rs)
-    updater::init();
-
-    // Relancé après une mise à jour : on attend que l'ancienne version soit fermée
-    if std::env::args().any(|a| a == "--updated") {
-        instance::wait_until_free(Duration::from_secs(10));
-    }
 
     // Nyx est déjà ouvert ? On lui transmet les URL et on s'arrête là.
     if instance::forward_to_running(&args) {
@@ -250,7 +244,7 @@ fn main() {
 
     let event_loop: EventLoop<UserEvent> = EventLoopBuilder::with_user_event().build();
     let proxy = event_loop.create_proxy();
-    let config: Config = config::load("config.json");
+    let config: Config = config::load_config();
     let session = config::load_session();
 
     // Fenêtre principale, à la taille et à la place de la dernière fois.
@@ -300,10 +294,11 @@ fn main() {
         detach_request: None,
         new_window_request: false,
         history_dirty: false,
+        quit_requested: false,
         dock: None,
         fullscreen: false,
         infobar: None,
-        pending_setup: None,
+        pending_release: None,
         // Fixé au démarrage : le moteur ne peut pas changer ses options en cours de route
         devtools_port: devtools::pick_port(config.devtools_docked),
     };
@@ -477,6 +472,10 @@ fn main() {
         }
         if is_user_event && let Some(tab_id) = browser.detach_request.take() {
             browser.detach_tab(target, tab_id, None);
+        }
+        if browser.quit_requested {
+            *control_flow = ControlFlow::Exit;
+            return;
         }
         if is_user_event && std::mem::take(&mut browser.new_window_request) {
             browser.open_window(target, multiwin::Placement::Cascade, Vec::new());
@@ -1263,18 +1262,25 @@ impl Browser {
                     self.notify(&format!("Nyx est à jour (version {})", updater::CURRENT_VERSION));
                 }
             }
-            UpdateEvent::Ready { version } => self.set_infobar(Some(json!({
-                "text": format!("Nyx {version} est installé. Redémarrez pour en profiter (vos onglets seront rouverts)."),
-                "action": "update_restart",
-                "label": "Redémarrer maintenant",
-            }))),
-            UpdateEvent::SetupReady { version, path } => {
-                self.pending_setup = Some(path);
+            // Nouvelle version : on PROPOSE, rien n'est téléchargé sans clic
+            UpdateEvent::Available(release) => {
+                let version = release.version.clone();
+                self.pending_release = Some(release);
                 self.set_infobar(Some(json!({
-                    "text": format!("Nyx {version} est disponible. L'installation demande une autorisation Windows."),
+                    "text": format!("Nyx {version} est disponible. L'installateur s'ouvrira et vos onglets seront conservés."),
                     "action": "update_install",
-                    "label": "Installer",
+                    "label": "Installer la mise à jour",
                 })));
+            }
+            // Installateur téléchargé et vérifié : on le lance, puis Nyx se ferme
+            UpdateEvent::Downloaded { path } => {
+                self.save_all();
+                if updater::run_setup(&path) {
+                    self.quit_requested = true;
+                } else {
+                    self.set_infobar(None);
+                    self.notify(&format!("Lancez l'installateur vous-même : {}", path.display()));
+                }
             }
             UpdateEvent::DevBuild { version } => {
                 self.notify(&format!("Version {version} disponible sur GitHub (version de développement : pas de mise à jour auto)"));
@@ -1701,20 +1707,11 @@ impl Browser {
                 self.notify("Recherche de mise à jour…");
                 updater::check_in_background(self.current_config().update_repo, self.proxy.clone(), true);
             }
-            "update_restart" => {
-                // Sauvegarde puis relance : la nouvelle version rouvre les mêmes onglets
-                self.save_all();
-                if updater::restart() {
-                    return true;
-                }
-                self.notify("Impossible de relancer Nyx : fermez-le et rouvrez-le");
-            }
             "update_install" => {
-                if let Some(path) = self.pending_setup.clone() {
-                    self.save_all();
-                    if updater::run_setup(&path) {
-                        return true;
-                    }
+                // Clic sur « Installer la mise à jour » : téléchargement de l'installateur
+                if let Some(release) = self.pending_release.take() {
+                    self.set_infobar(Some(json!({ "text": format!("Téléchargement de Nyx {}…", release.version) })));
+                    updater::download_in_background(release, self.proxy.clone());
                 }
             }
             "infobar_close" => self.set_infobar(None),

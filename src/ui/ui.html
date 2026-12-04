@@ -949,7 +949,7 @@ function renderSettings(body) {
         <input type="text" id="update-repo" value="${esc(c.update_repo)}" spellcheck="false" placeholder="Utilisateur/Projet">
         <div class="actions" style="margin:8px 0 0"><button class="btn" id="update-check">Vérifier maintenant</button></div></div>
       <label class="check"><input type="checkbox" id="devdock-opt" ${c.devtools_docked ? 'checked' : ''}> Outils de développement (F12) ancrés à droite de la page</label>
-      <div class="field"><small>Windows. Ouvre un port de débogage local (127.0.0.1, inaccessible depuis le réseau). Prend effet au prochain démarrage.</small></div>
+      <div class="field"><small>⚠ Déconseillé : ouvre un port de débogage local, une technique aussi utilisée par les logiciels espions. Windows Defender peut alors bloquer Nyx et Google refuser la connexion. Désactivé : F12 ouvre les outils dans une fenêtre séparée. Prend effet au prochain démarrage.</small></div>
       <label class="check"><input type="checkbox" id="pwd-opt" ${c.save_passwords ? 'checked' : ''}> Proposer d'enregistrer les mots de passe et les remplir automatiquement</label>
       <div class="field"><small>Windows. Mots de passe chiffrés par le moteur dans votre profil Nyx, jamais en navigation privée. « Effacer cookies et cache » ne les supprime pas.</small></div>
       <label class="check"><input type="checkbox" id="bmbar-opt" ${c.show_bookmarks_bar ? 'checked' : ''}> Afficher la barre de favoris (Ctrl+Maj+B)</label>

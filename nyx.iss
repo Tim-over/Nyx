@@ -6,7 +6,7 @@
 ; À la main :  cargo build --release   puis   iscc nyx.iss
 
 #ifndef MyAppVersion
-  #define MyAppVersion "0.8.0"
+  #define MyAppVersion "0.8.1"
 #endif
 #define MyAppName "Nyx"
 #define MyAppExe "Nyx.exe"

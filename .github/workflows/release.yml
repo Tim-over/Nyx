@@ -1,7 +1,7 @@
 # Compile Nyx sous Windows et publie une « Release » GitHub à chaque push sur main.
 #
 # La version vient de Cargo.toml (ligne `version = "x.y.z"`) :
-#   - nouvelle version  -> compilation + Release vx.y.z (Nyx.exe, empreintes, installateur)
+#   - nouvelle version  -> compilation + Release vx.y.z (installateur + son empreinte)
 #   - version déjà publiée -> rien (on ne republie pas la même version)
 # Nyx regarde la dernière Release au lancement et se met à jour tout seul.
 #
@@ -60,13 +60,15 @@ jobs:
           & $iscc.FullName "/DMyAppVersion=${{ steps.version.outputs.version }}" nyx.iss
           if ($LASTEXITCODE -ne 0) { throw "Inno Setup a échoué" }
 
-      - name: Préparer les fichiers et leurs empreintes SHA-256
+      # Seul l'installateur est publié : les mises à jour passent par lui (pas de Nyx.exe seul,
+      # que les anciennes versions 0.7/0.8 utilisaient pour se remplacer elles-mêmes, ce que
+      # les antivirus prennent pour un virus).
+      - name: Calculer l'empreinte SHA-256 de l'installateur
         if: steps.version.outputs.exists == 'false'
         shell: pwsh
         run: |
           $v = "${{ steps.version.outputs.version }}"
-          Copy-Item target\release\nyx-browser.exe dist\Nyx.exe
-          foreach ($f in @("Nyx.exe", "Nyx-Setup-$v.exe")) {
+          foreach ($f in @("Nyx-Setup-$v.exe")) {
             $hash = (Get-FileHash "dist\$f" -Algorithm SHA256).Hash.ToLower()
             "$hash  $f" | Out-File -Encoding ascii -NoNewline "dist\$f.sha256"
           }
@@ -80,6 +82,5 @@ jobs:
         run: |
           v="${{ steps.version.outputs.version }}"
           gh release create "v$v" \
-            "dist/Nyx.exe" "dist/Nyx.exe.sha256" \
             "dist/Nyx-Setup-$v.exe" "dist/Nyx-Setup-$v.exe.sha256" \
             --title "Nyx $v" --generate-notes

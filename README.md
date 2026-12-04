@@ -139,10 +139,10 @@ Nyx se met à jour tout seul depuis https://github.com/Tim-over/Nyx :
 1. **À chaque push sur `main`**, la GitHub Action `.github/workflows/release.yml` compile Nyx
    sous Windows et publie une **Release** `vX.Y.Z` avec `Nyx.exe`, l'installateur et leurs
    empreintes SHA-256 (onglet *Actions* du dépôt pour suivre la compilation, ~5 min).
-2. **Au lancement**, Nyx demande à GitHub la dernière Release. Si elle est plus récente,
-   il la télécharge en arrière-plan, **vérifie son empreinte** (fichier corrompu = refusé),
-   la met en place et affiche « Redémarrer maintenant ». Sans redémarrage, la nouvelle
-   version sera là au prochain lancement. Les onglets sont rouverts après la mise à jour.
+2. **Au lancement**, Nyx demande seulement à GitHub quelle est la dernière version. Si elle
+   est plus récente, il affiche « Installer la mise à jour ». **Rien n'est téléchargé sans
+   votre clic** : l'installateur est alors téléchargé, son **empreinte SHA-256 vérifiée**
+   (fichier corrompu = refusé), puis lancé ; Nyx se ferme et vos onglets sont conservés.
 
 **Pour publier une mise à jour** : augmenter `version` dans `Cargo.toml` (ex. 0.7.0 → 0.7.1),
 puis commit + push. Une version déjà publiée n'est pas republiée (un push sans changement
@@ -236,11 +236,30 @@ Le Rust lui renvoie l'état avec `evaluate_script("nyx.update(...)")`. Pour ajou
 le placer dans `ui.html` avec `data-cmd="ma_commande"`, puis gérer `"ma_commande"` dans
 `Browser::handle_command` (`main.rs`).
 
+## Sécurité et antivirus
+
+Les versions 0.7 et 0.8 ont été mises en quarantaine par Windows Defender (« Cheval de Troie,
+exécute des commandes d'une personne malveillante »). C'était un **faux positif**, mais trois
+fonctions ressemblaient réellement à des techniques de logiciels malveillants. Elles ont été
+retirées ou remplacées en 0.8.1 :
+
+| Avant (≤ 0.8) | Pourquoi c'était suspect | Maintenant (0.8.1) |
+|---|---|---|
+| Port de débogage Chromium ouvert (DevTools ancrés) | Technique des voleurs de cookies et de mots de passe ; bloque aussi la connexion Google | Désactivé par défaut (et coupé automatiquement sur les anciennes installations) |
+| Instance unique sur une prise réseau 127.0.0.1:47613 | Programme qui écoute un port et exécute ce qu'il reçoit = porte dérobée | Tube nommé Windows, jamais joignable par le réseau, n'accepte que des adresses web |
+| Mise à jour qui remplaçait son propre .exe | Comportement d'un virus « dropper » | Installateur officiel, téléchargé seulement après votre clic, empreinte vérifiée |
+
+L'exécutable contient aussi un manifeste Windows (aucun droit administrateur demandé) et des
+informations de version complètes. Comme Nyx n'est pas **signé numériquement**, un antivirus
+peut encore se méfier d'une nouvelle version : la soumettre à Microsoft comme faux positif
+(https://www.microsoft.com/en-us/wdsi/filesubmission) règle le problème en quelques jours.
+
 ## Limites connues
 
-- **Connexion à un compte Google** : Google bloque parfois la connexion depuis les navigateurs
-  intégrés aux applications (message « Ce navigateur ou cette application ne sont peut-être pas
-  sécurisés »). Google Finance affiche les cours sans compte ; c'est la liste de suivi
+- **Connexion à un compte Google** : si les « outils de développement ancrés » sont activés,
+  Google refuse la connexion (port de débogage = navigateur piloté à distance). Laissez cette
+  option désactivée. Google peut aussi bloquer certains navigateurs intégrés aux applications
+  (message « Ce navigateur ou cette application ne sont peut-être pas sécurisés »). Google Finance affiche les cours sans compte ; c'est la liste de suivi
   personnelle qui demande la connexion. Claude et ChatGPT acceptent aussi la connexion par e-mail.
 - Pubs Twitch et pubs audio de Spotify gratuit : en partie seulement (elles passent par les
   mêmes serveurs que le contenu).
