@@ -22,6 +22,7 @@ mod devtools;
 mod downloads;
 mod instance;
 mod menus;
+mod multiwin;
 mod updater;
 #[cfg(all(windows, feature = "native"))]
 mod netblock;
@@ -36,7 +37,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tao::{
-    dpi::{LogicalPosition, LogicalSize, PhysicalPosition, PhysicalSize},
+    dpi::{LogicalPosition, LogicalSize, PhysicalPosition},
     event::{Event, WindowEvent},
     event_loop::{ControlFlow, EventLoop, EventLoopBuilder, EventLoopProxy, EventLoopWindowTarget},
     window::{Icon, ResizeDirection, Window, WindowBuilder},
@@ -99,16 +100,16 @@ fn is_internal(url: &str) -> bool {
 
 /// Événements envoyés à la boucle principale depuis les callbacks et les threads.
 enum UserEvent {
-    /// Message JSON venant de l'interface.
-    Ui(String),
+    /// Message JSON venant de l'interface d'une fenêtre (numéro de fenêtre, message).
+    Ui(u32, String),
     /// Événement concernant un onglet précis.
     Tab(u32, TabEvent),
     /// Message JSON venant du mini-lecteur.
     Player(String),
     /// Moment de lecture renvoyé par le mini-lecteur (pour reprendre dans l'onglet).
     PlayerTime(f64),
-    /// Titre de la page d'un panneau web (pour la musique : « Titre • Artiste »).
-    PanelTitle(String, String),
+    /// Titre de la page d'un panneau web (fenêtre, panneau, titre).
+    PanelTitle(u32, String, String),
     /// URL envoyée par un second lancement de Nyx ("" = afficher la fenêtre).
     External(String),
     /// Téléchargements : début, progression, fin.
@@ -168,6 +169,10 @@ struct DownloadsPopup {
 
 /// État global du navigateur (vit sur le thread principal).
 struct Browser {
+    /// Numéro de la fenêtre courante (les autres attendent dans `others`, voir multiwin.rs).
+    win_key: u32,
+    others: Vec<multiwin::WinSlot>,
+    next_win_key: u32,
     window: Window,
     ui: WebView,
     proxy: EventLoopProxy<UserEvent>,
@@ -207,6 +212,12 @@ struct Browser {
     /// Menu clic droit ou fenêtre « Ajouter / Modifier » ouverte.
     popup: Option<menus::Popup>,
     popup_request: Option<menus::PopupRequest>,
+    /// Onglet à déplacer dans une nouvelle fenêtre (menu clic droit), traité dans la boucle.
+    detach_request: Option<u32>,
+    /// Nouvelle fenêtre demandée (Ctrl+N), traitée dans la boucle.
+    new_window_request: bool,
+    /// Historique modifié depuis la dernière écriture sur le disque.
+    history_dirty: bool,
     /// Outils de développement ancrés à droite (Windows).
     dock: Option<devtools::Dock>,
     /// Port de débogage local du moteur des onglets (None = ancrage indisponible).
@@ -243,33 +254,10 @@ fn main() {
     let session = config::load_session();
 
     // Fenêtre principale, à la taille et à la place de la dernière fois.
-    let mut builder = WindowBuilder::new()
-        .with_title("Nyx")
-        .with_inner_size(LogicalSize::new(1280.0, 800.0))
-        .with_min_inner_size(LogicalSize::new(640.0, 400.0))
-        .with_window_icon(make_icon(&config.accent_color))
-        .with_theme(Some(window_theme(&config.theme)));
-    if let Some(ws) = &session.window {
-        builder = builder
-            .with_inner_size(PhysicalSize::new(ws.width.max(640), ws.height.max(400)))
-            .with_position(PhysicalPosition::new(ws.x, ws.y))
-            .with_maximized(ws.maximized);
-    }
-    // Pas de barre de titre Windows : onglets et boutons de fenêtre sont dessinés par Nyx.
-    builder = with_frameless(builder);
-    let window = builder.build(&event_loop).expect("impossible de créer la fenêtre");
-
-    // Webview de l'interface : couvre toute la fenêtre, les onglets se posent dessus.
-    let ui_proxy = proxy.clone();
-    let ui = WebViewBuilder::new()
-        .with_html(UI_HTML.replace("/*NYX_THEMES*/", THEMES_JS))
-        .with_bounds(full_bounds(&window))
-        .with_ipc_handler(move |req: Request<String>| {
-            let _ = ui_proxy.send_event(UserEvent::Ui(req.into_body()));
-        })
-        .with_devtools(cfg!(debug_assertions))
-        .build_as_child(&window)
-        .expect("impossible de créer l'interface");
+    let placement = session.window.clone().map(multiwin::Placement::Saved);
+    let (window, ui) =
+        multiwin::create_window(&event_loop, &proxy, 0, &config.accent_color, &config.theme, placement.as_ref(), None)
+            .expect("impossible de créer la fenêtre");
 
     // Écoute des lancements suivants (instance unique).
     let ext_proxy = proxy.clone();
@@ -278,6 +266,9 @@ fn main() {
     });
 
     let mut browser = Browser {
+        win_key: 0,
+        others: Vec::new(),
+        next_win_key: 1,
         window,
         ui,
         proxy,
@@ -306,6 +297,9 @@ fn main() {
         download_ops: Default::default(),
         popup: None,
         popup_request: None,
+        detach_request: None,
+        new_window_request: false,
+        history_dirty: false,
         dock: None,
         fullscreen: false,
         infobar: None,
@@ -326,6 +320,17 @@ fn main() {
     }
     if browser.tabs.is_empty() {
         browser.new_tab(None, false);
+    }
+    // Fenêtres supplémentaires de la dernière session (onglets détachés)
+    if config.restore_session {
+        for win in &session.windows {
+            let tabs: Vec<Tab> = win.tabs.iter().map(|t| browser.sleeping_tab(t)).collect();
+            let placement = win.window.clone().map_or(multiwin::Placement::Cascade, multiwin::Placement::Saved);
+            if browser.open_window(&event_loop, placement, tabs) {
+                browser.select(win.active.min(browser.tabs.len().saturating_sub(1)));
+            }
+        }
+        browser.focus_win(0);
     }
     // Mise à jour : vérification discrète en arrière-plan
     if config.auto_update {
@@ -378,10 +383,16 @@ fn main() {
                     }
                     return;
                 }
+                // Une des fenêtres Nyx : on la rend courante avant de traiter l'événement
+                if !browser.focus_window_id(window_id) {
+                    return;
+                }
                 match event {
                     WindowEvent::CloseRequested => {
-                        browser.save_all();
-                        *control_flow = ControlFlow::Exit;
+                        if browser.close_current_window() {
+                            browser.save_all();
+                            *control_flow = ControlFlow::Exit;
+                        }
                     }
                     WindowEvent::Resized(_) | WindowEvent::Moved(_) => {
                         // Les fenêtres flottantes ne suivraient pas : on les ferme.
@@ -394,12 +405,19 @@ fn main() {
                     _ => {}
                 }
             }
-            Event::UserEvent(UserEvent::Ui(msg)) => {
-                if let Ok(value) = serde_json::from_str::<Value>(&msg)
-                    && browser.handle_command(&value)
-                {
-                    browser.save_all();
-                    *control_flow = ControlFlow::Exit;
+            Event::UserEvent(UserEvent::Ui(key, msg)) => {
+                if !browser.focus_win(key) {
+                    return;
+                }
+                if let Ok(value) = serde_json::from_str::<Value>(&msg) {
+                    // Onglet lâché hors de la fenêtre : nouvelle fenêtre (besoin de `target`)
+                    if value["cmd"] == "tab_detach" {
+                        let at = value["x"].as_f64().zip(value["y"].as_f64());
+                        browser.detach_tab(target, value["id"].as_u64().unwrap_or(0) as u32, at);
+                    } else if browser.handle_command(&value) {
+                        browser.save_all();
+                        *control_flow = ControlFlow::Exit;
+                    }
                 }
                 if let Some(rect) = browser.downloads_request.take() {
                     browser.open_downloads_popup(target, rect);
@@ -416,7 +434,11 @@ fn main() {
                     browser.handle_downloads_command(&value);
                 }
             }
-            Event::UserEvent(UserEvent::Tab(id, ev)) => browser.handle_tab_event(id, ev, target),
+            Event::UserEvent(UserEvent::Tab(id, ev)) => {
+                if browser.focus_tab_owner(id) {
+                    browser.handle_tab_event(id, ev, target);
+                }
+            }
             Event::UserEvent(UserEvent::Player(msg)) => {
                 let cmd = serde_json::from_str::<Value>(&msg).ok().and_then(|v| v["cmd"].as_str().map(String::from));
                 if let Some(player) = &browser.player {
@@ -438,7 +460,10 @@ fn main() {
                 }
             }
             Event::UserEvent(UserEvent::PlayerTime(time)) => browser.finish_popin(time),
-            Event::UserEvent(UserEvent::PanelTitle(id, title)) => {
+            Event::UserEvent(UserEvent::PanelTitle(key, id, title)) => {
+                if !browser.focus_win(key) {
+                    return;
+                }
                 browser.eval_ui("setPanelTitle", &json!({ "id": id, "title": title }));
                 browser.panel_titles.insert(id, title);
             }
@@ -449,6 +474,12 @@ fn main() {
 
         if is_user_event && let Some(request) = browser.popup_request.take() {
             browser.open_popup(target, request);
+        }
+        if is_user_event && let Some(tab_id) = browser.detach_request.take() {
+            browser.detach_tab(target, tab_id, None);
+        }
+        if is_user_event && std::mem::take(&mut browser.new_window_request) {
+            browser.open_window(target, multiwin::Placement::Cascade, Vec::new());
         }
     });
 }
@@ -620,7 +651,7 @@ impl Browser {
         match builder.build_as_child(&self.window) {
             Ok(view) => {
                 self.install_network_blocker(&view, &cfg);
-                self.install_download_tracker(&view);
+                self.install_native_features(&view, incognito);
                 Some(view)
             }
             Err(err) => {
@@ -651,9 +682,15 @@ impl Browser {
 
     /// Ajoute un onglet en veille (chargé seulement quand on le sélectionne).
     fn new_tab_sleeping(&mut self, saved: &SavedTab) {
+        let tab = self.sleeping_tab(saved);
+        self.tabs.push(tab);
+    }
+
+    /// Crée un onglet en veille (sans page chargée) à partir d'un onglet sauvegardé.
+    fn sleeping_tab(&mut self, saved: &SavedTab) -> Tab {
         let id = self.next_id;
         self.next_id += 1;
-        self.tabs.push(Tab {
+        Tab {
             id,
             view: None,
             title: if saved.title.is_empty() { display_url(&saved.url) } else { saved.title.clone() },
@@ -662,7 +699,7 @@ impl Browser {
             incognito: false,
             zoom: 1.0,
             last_active: Instant::now(),
-        });
+        }
     }
 
     /// Active l'onglet `index` : affiche sa webview, cache les autres, le réveille si besoin.
@@ -756,6 +793,10 @@ impl Browser {
         self.poll_download_sizes();
         self.sleep_idle_tabs();
         self.save_session();
+        // L'historique survit lui aussi à un plantage (avant : écrit seulement à la fermeture)
+        if std::mem::take(&mut self.history_dirty) {
+            config::save("history.json", &self.history);
+        }
     }
 
     /// Met en veille les onglets inactifs depuis trop longtemps (économie de RAM).
@@ -940,6 +981,7 @@ impl Browser {
 
     fn finish_popin(&mut self, time: f64) {
         let Some(player) = self.player.take() else { return }; // ferme la fenêtre
+        self.focus_tab_owner(player.source_tab);
         if let Some(index) = self.index_of(player.source_tab) {
             if index != self.active {
                 self.select(index);
@@ -976,6 +1018,7 @@ impl Browser {
         let p_title = self.proxy.clone();
         let p_new = self.proxy.clone();
         let title_id = id.to_string();
+        let win_key = self.win_key;
         let mut builder = with_engine_args(WebViewBuilder::new_with_web_context(&mut self.web_context), self.devtools_port)
             .with_url(&url)
             .with_bounds(bounds)
@@ -983,7 +1026,7 @@ impl Browser {
             // Continue de tourner même hors de la vue (musique, réponses de l'IA…)
             .with_background_throttling(BackgroundThrottlingPolicy::Disabled)
             .with_document_title_changed_handler(move |title| {
-                let _ = p_title.send_event(UserEvent::PanelTitle(title_id.clone(), title));
+                let _ = p_title.send_event(UserEvent::PanelTitle(win_key, title_id.clone(), title));
             })
             // Liens « nouvelle fenêtre » : dans un onglet de Nyx
             .with_new_window_req_handler(move |url, _| {
@@ -1035,10 +1078,21 @@ impl Browser {
     // Téléchargements
     // ------------------------------------------------------------------
 
-    /// Windows : branche le suivi précis (progression, pause, annulation) sur une webview.
+    /// Windows : branche le suivi précis des téléchargements sur une webview,
+    /// et active le gestionnaire de mots de passe / la saisie automatique.
     fn install_download_tracker(&self, view: &WebView) {
+        self.install_native_features(view, false);
+    }
+
+    /// Fonctions natives de WebView2 (Windows). `incognito` : jamais d'enregistrement de mot de passe.
+    fn install_native_features(&self, view: &WebView, incognito: bool) {
         #[cfg(all(windows, feature = "native"))]
-        wintrack::install(view, self.proxy.clone(), std::rc::Rc::clone(&self.download_ops));
+        {
+            wintrack::install(view, self.proxy.clone(), std::rc::Rc::clone(&self.download_ops));
+            wintrack::enable_autofill(view, self.current_config().save_passwords && !incognito);
+        }
+        #[cfg(not(all(windows, feature = "native")))]
+        let _ = incognito;
         #[cfg(not(all(windows, feature = "native")))]
         let _ = view;
     }
@@ -1394,6 +1448,7 @@ impl Browser {
             }
             "home" => self.navigate(internal_url("home")),
             "new_tab" => self.new_tab(None, false),
+            "new_window" => self.new_window_request = true,
             "new_private_tab" => self.new_tab(None, true),
             "close_tab" => {
                 let index = if msg["id"].is_null() { Some(self.active) } else { self.index_of(id_arg()) };
@@ -1523,6 +1578,25 @@ impl Browser {
                     );
                 }
             }
+            "suggest_request" => {
+                // Favoris d'abord, puis l'historique (du plus récent au plus ancien), sans doublons
+                let mut seen = std::collections::HashSet::new();
+                let mut list = Vec::new();
+                for b in &self.bookmarks {
+                    if seen.insert(b.url.clone()) {
+                        list.push(json!({ "url": b.url, "title": b.name, "bookmark": true }));
+                    }
+                }
+                for h in &self.history {
+                    if list.len() >= 400 {
+                        break;
+                    }
+                    if seen.insert(h.url.clone()) {
+                        list.push(json!({ "url": h.url, "title": h.title }));
+                    }
+                }
+                self.eval_ui("setSuggestions", &json!(list));
+            }
             "focus_address" => {
                 let _ = self.ui.focus();
                 let _ = self.ui.evaluate_script("nyx.focusAddress()");
@@ -1534,6 +1608,14 @@ impl Browser {
                 config::save("bookmarks.json", &self.bookmarks);
                 self.push_lists();
                 self.sync_ui();
+            }
+            "remove_history" => {
+                // Une seule visite (adresse + heure)
+                let url = str_arg("url");
+                let time = msg["time"].as_u64().unwrap_or(0);
+                self.history.retain(|h| !(h.url == url && h.time == time));
+                config::save("history.json", &self.history);
+                self.push_lists();
             }
             "clear_history" => {
                 self.history.clear();
@@ -1606,7 +1688,8 @@ impl Browser {
             }
             "win_minimize" => self.window.set_minimized(true),
             "win_maximize" => self.window.set_maximized(!self.window.is_maximized()),
-            "win_close" => return true,
+            // Croix de la fenêtre : ferme CETTE fenêtre (Nyx quitte si c'était la dernière)
+            "win_close" => return self.close_current_window(),
             "win_resize" => {
                 if !self.window.is_maximized()
                     && let Some(direction) = resize_direction(&str_arg("edge"))
@@ -1651,6 +1734,7 @@ impl Browser {
                 }
                 if !tab.incognito && !is_internal(&tab.url) {
                     config::push_history(&mut self.history, &tab.title, &tab.url);
+                    self.history_dirty = true;
                 }
             }
             TabEvent::Loading(loading, url) => {
@@ -1663,6 +1747,7 @@ impl Browser {
                 }
                 if !loading && !tab.incognito && !is_internal(&tab.url) {
                     config::push_history(&mut self.history, &tab.title, &tab.url);
+                    self.history_dirty = true;
                 }
             }
             TabEvent::OpenInNewTab(url) => {
@@ -1718,6 +1803,7 @@ impl Browser {
                         }
                         if !tab.incognito {
                             config::push_history(&mut self.history, &tab.title, &tab.url);
+                    self.history_dirty = true;
                         }
                         self.sync_ui();
                     }
@@ -1727,7 +1813,7 @@ impl Browser {
                             "new_tab", "new_private_tab", "close_tab", "reopen_tab", "next_tab", "prev_tab",
                             "select_index", "focus_address", "bookmark", "zoom", "devtools", "reload", "back",
                             "forward", "home", "toggle_music", "toggle_bookmarks_bar", "open_bookmarks", "downloads_close",
-                            "downloads_shortcut",
+                            "downloads_shortcut", "new_window",
                         ];
                         // On ignore tout `id` venant d'une page web : elle n'agit que sur elle-même.
                         if allowed.contains(&cmd) && value.get("id").is_none() {
@@ -1754,7 +1840,14 @@ impl Browser {
     }
 
     /// Envoie l'état des onglets et de la barre d'adresse à l'interface.
+    /// (Les autres fenêtres reçoivent seulement les favoris, pour leur barre de favoris.)
     fn sync_ui(&self) {
+        if !self.others.is_empty() {
+            let bookmarks = json!(self.bookmarks);
+            for other in &self.others {
+                let _ = other.ui.evaluate_script(&format!("nyx.setBookmarks({bookmarks})"));
+            }
+        }
         let tabs: Vec<Value> = self
             .tabs
             .iter()
@@ -1786,11 +1879,13 @@ impl Browser {
         );
     }
 
+    /// Envoie les réglages à l'interface de TOUTES les fenêtres.
     fn push_config(&self) {
-        self.eval_ui(
-            "setConfig",
-            &json!({ "config": self.current_config(), "dataDir": config::data_dir(), "version": updater::CURRENT_VERSION }),
-        );
+        let data = json!({ "config": self.current_config(), "dataDir": config::data_dir(), "version": updater::CURRENT_VERSION });
+        self.eval_ui("setConfig", &data);
+        for other in &self.others {
+            let _ = other.ui.evaluate_script(&format!("nyx.setConfig({data})"));
+        }
     }
 
     /// Favoris + historique pour les panneaux.
@@ -1819,7 +1914,7 @@ impl Browser {
             }
             tabs.push(SavedTab { url: t.url.clone(), title: t.title.clone() });
         }
-        Session { tabs, active, window: self.window_state.clone() }
+        Session { tabs, active, window: self.window_state.clone(), windows: self.other_windows_session() }
     }
 
     /// Écrit la session si elle a changé : les onglets survivent même à un crash ou une coupure.

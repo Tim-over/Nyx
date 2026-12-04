@@ -46,6 +46,8 @@ pub struct Config {
     pub devtools_width: f64,
     /// Vérifier les mises à jour sur GitHub au lancement.
     pub auto_update: bool,
+    /// Proposer d'enregistrer les mots de passe et les remplir automatiquement (Windows).
+    pub save_passwords: bool,
     /// Dépôt GitHub où sont publiées les versions (Utilisateur/Projet).
     pub update_repo: String,
     /// Panneaux web de la barre latérale (restent ouverts en arrière-plan).
@@ -78,6 +80,7 @@ impl Default for Config {
             devtools_docked: true,
             devtools_width: 480.0,
             auto_update: true,
+            save_passwords: true,
             update_repo: "Tim-over/Nyx".into(),
             web_panels: vec![
                 sc("Google Finance", "https://www.google.com/finance/"),
@@ -133,10 +136,21 @@ pub struct WindowState {
     pub maximized: bool,
 }
 
-/// Session : onglets ouverts + onglet actif + état de la fenêtre.
+/// Session : onglets ouverts + onglet actif + état de la fenêtre principale,
+/// et les fenêtres supplémentaires (onglets détachés).
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Session {
+    pub tabs: Vec<SavedTab>,
+    pub active: usize,
+    pub window: Option<WindowState>,
+    pub windows: Vec<WinSession>,
+}
+
+/// Une fenêtre supplémentaire dans la session.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct WinSession {
     pub tabs: Vec<SavedTab>,
     pub active: usize,
     pub window: Option<WindowState>,

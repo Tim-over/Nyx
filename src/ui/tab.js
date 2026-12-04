@@ -131,6 +131,7 @@
     else if (ctrl && e.shiftKey && k === 'o') msg = { cmd: 'open_bookmarks' };
     else if (ctrl && k === 'j') msg = { cmd: 'downloads_shortcut' };
     else if (ctrl && k === 't') msg = { cmd: 'new_tab' };
+    else if (ctrl && k === 'n') msg = { cmd: 'new_window' };
     else if (ctrl && k === 'w') msg = { cmd: 'close_tab' };
     else if (ctrl && (k === 'l' || k === 'k')) msg = { cmd: 'focus_address' };
     else if (ctrl && k === 'd') msg = { cmd: 'bookmark' };

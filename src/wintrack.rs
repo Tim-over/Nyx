@@ -135,3 +135,26 @@ pub fn control(ops: &Operations, id: u64, action: &str) -> bool {
         }
     }
 }
+
+/// Gestionnaire de mots de passe et saisie automatique intégrés à WebView2 (ceux de Chromium) :
+/// - proposition d'enregistrer le mot de passe après une connexion, puis remplissage automatique ;
+/// - suggestions dans les champs déjà remplis (recherches, adresses, noms…).
+///
+/// Les mots de passe sont stockés CHIFFRÉS par le moteur dans le profil de Nyx
+/// (%APPDATA%\Nyx\profile), avec la protection de données de Windows liée à votre session.
+pub fn enable_autofill(view: &WebView, save_passwords: bool) {
+    // SAFETY : appels COM sur le thread principal, celui qui a créé la webview.
+    if let Err(err) = unsafe { try_enable_autofill(view, save_passwords) } {
+        eprintln!("Saisie automatique indisponible : {err}");
+    }
+}
+
+unsafe fn try_enable_autofill(view: &WebView, save_passwords: bool) -> windows::core::Result<()> {
+    unsafe {
+        let settings: ICoreWebView2Settings4 = view.webview().Settings()?.cast()?;
+        settings.SetIsPasswordAutosaveEnabled(save_passwords)?;
+        settings.SetIsGeneralAutofillEnabled(true)?;
+    }
+    Ok(())
+}
+

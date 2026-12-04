@@ -13,7 +13,7 @@ use tao::window::{Window, WindowBuilder};
 use wry::{http::Request, WebView, WebViewBuilder};
 
 const POPUP_HTML: &str = include_str!("ui/popup.html");
-const MENU_WIDTH: f64 = 230.0;
+const MENU_WIDTH: f64 = 270.0;
 /// GTK (Linux) impose 200 px minimum aux fenêtres : en dessous, la page n'est pas dessinée.
 const MENU_MIN_HEIGHT: f64 = if cfg!(target_os = "linux") { 200.0 } else { 0.0 };
 const FORM_SIZE: (f64, f64) = (380.0, 330.0);
@@ -79,6 +79,7 @@ impl Browser {
                 ("reload", "Recharger", "reload", false),
                 ("duplicate", "Dupliquer", "copy", false),
                 ("bookmark", "Ajouter aux favoris", "add", false),
+                ("detach", "Déplacer dans une nouvelle fenêtre", "open", false),
                 SEPARATOR,
                 ("close", "Fermer", "close", false),
                 ("close_others", "Fermer les autres onglets", "close", true),
@@ -275,6 +276,7 @@ impl Browser {
             "add_panel" => self.request_form(json!({ "target": "panel" })),
             "delete" => self.delete_shortcut(target, index),
             // --- Onglets ---
+            "detach" => self.detach_request = context["id"].as_u64().map(|id| id as u32),
             "reload" | "duplicate" | "close" | "close_others" | "bookmark" => {
                 let id = context["id"].as_u64().unwrap_or(0) as u32;
                 self.tab_action(id, action);

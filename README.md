@@ -12,7 +12,8 @@ pop-up, thèmes et tous les réglages dans des fichiers JSON.
   reviennent même après un plantage ou une coupure. Seul l'onglet actif se recharge, les autres
   restent en veille jusqu'au clic.
 - **Mise en veille automatique** des onglets inactifs (libère la RAM, délai réglable)
-- Onglets privés, barre d'adresse intelligente (adresse ou recherche), favoris, historique
+- Onglets privés, barre d'adresse intelligente (adresse ou recherche), favoris
+- Historique avec recherche ; une croix sur chaque ligne pour effacer une seule visite
 - Zoom par onglet, F12
 
 **Gestionnaire de téléchargements (comme Opera)**
@@ -22,6 +23,22 @@ pop-up, thèmes et tous les réglages dans des fichiers JSON.
 - Fichier terminé : clic = l'ouvrir, bouton = **l'afficher dans le dossier**, retirer de la liste
 - Échec ou annulation : bouton Réessayer ; « Effacer la liste » ; historique gardé entre les lancements
 - Les fichiers vont dans votre dossier Téléchargements, sans jamais écraser un fichier existant
+
+**Plusieurs fenêtres**
+- **Glisser un onglet hors de la barre d'onglets** (sur la page, sur un autre écran) : il part
+  dans une nouvelle fenêtre, à l'endroit où il est lâché. Sous Windows la page est déplacée
+  telle quelle (une vidéo continue de jouer)
+- Aussi : clic droit sur un onglet → « Déplacer dans une nouvelle fenêtre », ou **Ctrl+N**
+- Chaque fenêtre a ses onglets, ses panneaux, ses outils de développement ; la croix ne ferme
+  que sa fenêtre ; toutes les fenêtres sont rouvertes au lancement suivant
+
+**Mots de passe et saisie automatique**
+- Nyx propose d'enregistrer le mot de passe après une connexion et le remplit ensuite tout seul
+  (gestionnaire intégré au moteur Chromium : mots de passe **chiffrés** dans votre profil,
+  jamais en navigation privée ; désactivable dans les réglages)
+- Les champs des sites (recherches, adresses…) proposent ce que vous avez déjà tapé
+- **Barre d'adresse** : suggestions tirées des favoris et de l'historique, et complétion directe
+  (« you » → « youtube.com », Entrée pour y aller)
 
 **Personnalisation au clic droit**
 - **Page d'accueil** : clic droit sur une tuile → Ouvrir, Nouvel onglet, Modifier, Supprimer ;
@@ -158,6 +175,7 @@ désinstallation. Une nouvelle version s'installe par-dessus l'ancienne (réglag
 | Raccourci | Action |
 |---|---|
 | Ctrl+T / Ctrl+W | Nouvel onglet / fermer l'onglet |
+| Ctrl+N | Nouvelle fenêtre |
 | Ctrl+Maj+T | Rouvrir le dernier onglet fermé |
 | Ctrl+Maj+N | Onglet privé |
 | Ctrl+Tab / Ctrl+Maj+Tab | Onglet suivant / précédent |
@@ -202,6 +220,7 @@ src/
 ├── menus.rs       Menus clic droit et fenêtre « Ajouter / Modifier »
 ├── devtools.rs    Outils de développement ancrés à droite
 ├── updater.rs     Mises à jour automatiques depuis les Releases GitHub
+├── multiwin.rs    Plusieurs fenêtres, onglets détachés
 └── ui/
     ├── ui.html    Interface : onglets, barre d'outils, barre latérale, panneaux
     ├── home.html  Page d'accueil
@@ -234,3 +253,9 @@ le placer dans `ui.html` avec `data-cmd="ma_commande"`, puis gérer `"ma_command
 - Le bloqueur est plus léger qu'uBlock Origin. Ses nouveaux réglages s'appliquent aux nouveaux onglets.
 - Certains services de musique demandent un compte (Spotify gratuit fonctionne avec pubs).
 - Pas d'extensions Chrome ni de synchronisation entre appareils.
+
+## Licence
+
+Copyright 2026 tim_over — distribué sous licence **Apache 2.0** (voir le fichier `LICENSE`).
+Vous pouvez utiliser, modifier et redistribuer Nyx, y compris commercialement, à condition de
+garder la mention de copyright et la licence, et de signaler les fichiers que vous modifiez.

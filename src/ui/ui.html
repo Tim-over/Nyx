@@ -371,7 +371,8 @@
   <button class="tool" data-cmd="home" title="Accueil (Alt+Début)" aria-label="Accueil"><svg viewBox="0 0 24 24"><path d="M3 11l9-8 9 8"/><path d="M5 10v10h14V10"/></svg></button>
   <form id="address-wrap" autocomplete="off">
     <svg class="lock" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg>
-    <input id="address" type="text" spellcheck="false" placeholder="Rechercher ou saisir une adresse" aria-label="Barre d'adresse">
+    <input id="address" type="text" spellcheck="false" list="address-suggestions" placeholder="Rechercher ou saisir une adresse" aria-label="Barre d'adresse">
+    <datalist id="address-suggestions"></datalist>
     <span id="private-badge" class="hidden">Privé</span>
     <span id="zoom-badge" class="hidden" title="Réinitialiser le zoom (Ctrl+0)"></span>
   </form>
@@ -478,12 +479,15 @@ window.nyx = {
     if (state.panel && state.panel !== 'settings') renderPanel();
   },
   togglePanel(name) { togglePanel(name); },
+  // Favoris modifiés dans une autre fenêtre : la barre de favoris suit
+  setBookmarks(list) { state.bookmarks = list; renderBookmarksBar(); },
   setPanelTitle({ id, title }) {
     state.panelTitles[id] = title;
     if (id === 'music') $('#music-btn').title = title ? 'Musique — ' + title : 'Musique (Ctrl+Maj+M)';
     if (id === state.panel) $('#panel-sub').textContent = title;
   },
   focusAddress() { const a = $('#address'); a.focus(); a.select(); },
+  setSuggestions(list) { state.suggestions = list; },
   setMaximized(max) { document.body.classList.toggle('maximized', max); },
   // Barre d'information : { text, action, label } ou null
   setInfobar(info) {
@@ -568,15 +572,37 @@ $('#win-close').onclick = () => send({ cmd: 'win_close' });
 document.querySelectorAll('[data-rz]').forEach(el =>
   el.addEventListener('mousedown', (e) => { if (e.button === 0) send({ cmd: 'win_resize', edge: el.dataset.rz }); }));
 // Glisser-déposer pour réordonner
-$('#tabs').addEventListener('dragstart', (e) => { const t = e.target.closest('.tab'); dragId = Number(t.dataset.id); t.classList.add('dragging'); });
+let droppedInBar = false;
+$('#tabs').addEventListener('dragstart', (e) => {
+  const t = e.target.closest('.tab');
+  dragId = Number(t.dataset.id);
+  droppedInBar = false;
+  t.classList.add('dragging');
+  // Type de données « maison » : aucune page web ne l'accepte, donc lâcher l'onglet
+  // ailleurs que dans la barre d'onglets ne colle pas de texte dans un champ.
+  e.dataTransfer.setData('application/x-nyx-tab', String(dragId));
+  e.dataTransfer.effectAllowed = 'move';
+});
 $('#tabs').addEventListener('dragover', (e) => e.preventDefault());
 $('#tabs').addEventListener('drop', (e) => {
+  droppedInBar = true;
   e.preventDefault();
   const target = e.target.closest('.tab'); if (!target || dragId === null) return;
   const to = [...$('#tabs').children].indexOf(target);
   send({ cmd: 'move_tab', id: dragId, to }); dragId = null;
 });
-$('#tabs').addEventListener('dragend', () => { dragId = null; renderTabs(); });
+// Onglet lâché hors de la barre d'onglets (sur la page, un autre écran…) : nouvelle fenêtre
+$('#tabs').addEventListener('dragend', (e) => {
+  const id = dragId;
+  dragId = null;
+  const outside = e.clientX < 0 || e.clientY < 0 || e.clientX > innerWidth || e.clientY > innerHeight;
+  const farBelow = e.clientY > 130; // bien en dessous des onglets, comme dans Chrome/Opera
+  if (id !== null && !droppedInBar && e.dataTransfer.dropEffect === 'none' && (outside || farBelow)) {
+    const known = e.screenX !== 0 || e.screenY !== 0; // certains moteurs ne donnent pas la position
+    send({ cmd: 'tab_detach', id, ...(known ? { x: e.screenX, y: e.screenY } : {}) });
+  }
+  renderTabs();
+});
 $('#new-tab').onclick = () => send({ cmd: 'new_tab' });
 
 // Barre d'outils ---------------------------------------------------------
@@ -586,7 +612,43 @@ $('#address-wrap').addEventListener('submit', (e) => {
   const text = $('#address').value.trim();
   if (text) { send({ cmd: 'navigate', text }); $('#address').blur(); }
 });
-$('#address').addEventListener('focus', (e) => e.target.select());
+$('#address').addEventListener('focus', (e) => {
+  e.target.select();
+  send({ cmd: 'suggest_request' }); // favoris + historique à jour pour les suggestions
+});
+
+// ---------- Auto-complétion de la barre d'adresse ----------
+// 1. Liste de suggestions (favoris d'abord, puis historique récent) sous la barre.
+// 2. Complétion directe : taper « you » affiche « youtube.com » avec la fin sélectionnée.
+const bare = (u) => u.replace(/^https?:\/\//, '').replace(/^www\./, '');
+function suggestionsFor(text) {
+  const q = text.toLowerCase();
+  if (!q) return [];
+  return (state.suggestions || [])
+    .filter(s => bare(s.url).toLowerCase().includes(q) || (s.title || '').toLowerCase().includes(q))
+    .slice(0, 8);
+}
+$('#address').addEventListener('input', (e) => {
+  const input = e.target;
+  const typed = input.value;
+  const list = suggestionsFor(typed.trim());
+  $('#address-suggestions').innerHTML = list
+    .map(s => `<option value="${esc(s.url)}" label="${esc((s.bookmark ? '★ ' : '') + (s.title || bare(s.url)))}"></option>`).join('');
+
+  // Complétion directe seulement quand on tape (pas en effaçant) et curseur en fin de texte
+  if (!e.inputType || !e.inputType.startsWith('insert') || input.selectionStart !== typed.length) return;
+  const lower = typed.toLowerCase();
+  const hit = (state.suggestions || []).map(s => bare(s.url)).find(b => b.toLowerCase().startsWith(lower) && b.length > typed.length);
+  if (hit && !/\s/.test(typed)) {
+    // On ne complète que jusqu'à la fin du nom de domaine : « youtube.com », pas toute l'adresse
+    const slash = hit.indexOf('/', typed.length);
+    const completion = slash > 0 ? hit.slice(0, slash) : hit.replace(/\/$/, '');
+    if (completion.length > typed.length) {
+      input.value = typed + completion.slice(typed.length);
+      input.setSelectionRange(typed.length, input.value.length);
+    }
+  }
+});
 $('#address').addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.target.value = state.url; e.target.blur(); } });
 $('#zoom-badge').onclick = () => send({ cmd: 'zoom', delta: 0 });
 
@@ -801,7 +863,7 @@ function renderPanel() {
       for (const h of state.history.filter(h => (h.title + h.url).toLowerCase().includes(q)).slice(0, 300)) {
         const day = new Date(h.time * 1000).toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' });
         if (day !== lastDay) { html += `<div class="day">${day}</div>`; lastDay = day; }
-        html += itemHtml(h.title, h.url, false);
+        html += itemHtml(h.title, h.url, false, h.time);
       }
       $('#list').innerHTML = html || '<div class="empty">Historique vide.</div>';
     };
@@ -813,14 +875,27 @@ function renderPanel() {
   }
 }
 
-function itemHtml(title, url, removable) {
+// `historyTime` : entrée d'historique (la croix supprime CETTE visite) ; sinon favori
+function itemHtml(title, url, removable, historyTime) {
+  const cross = '<svg viewBox="0 0 24 24"><path d="M18 6L6 18M6 6l12 12"/></svg>';
+  const del = historyTime !== undefined
+    ? `<button class="del" data-hdel="${esc(url)}" data-time="${historyTime}" title="Effacer de l'historique" aria-label="Effacer de l'historique">${cross}</button>`
+    : removable ? `<button class="del" data-del="${esc(url)}" title="Supprimer" aria-label="Supprimer">${cross}</button>` : '';
   return `<div class="item" data-url="${esc(url)}" title="${esc(url)}">${iconImg(hostOf(url), title)}
-    <div class="txt"><div class="t">${esc(title || url)}</div><div class="u">${esc(url)}</div></div>
-    ${removable ? `<button class="del" data-del="${esc(url)}" aria-label="Supprimer"><svg viewBox="0 0 24 24"><path d="M18 6L6 18M6 6l12 12"/></svg></button>` : ''}</div>`;
+    <div class="txt"><div class="t">${esc(title || url)}</div><div class="u">${esc(url)}</div></div>${del}</div>`;
 }
 $('#panel-body').addEventListener('click', (e) => {
   const del = e.target.closest('[data-del]');
   if (del) { send({ cmd: 'remove_bookmark', url: del.dataset.del }); return; }
+  const hdel = e.target.closest('[data-hdel]');
+  if (hdel) {
+    // Disparition immédiate de la ligne, puis suppression côté Rust
+    const row = hdel.closest('.item');
+    row.style.transition = 'opacity .15s, transform .15s';
+    row.style.opacity = '0'; row.style.transform = 'translateX(-8px)';
+    send({ cmd: 'remove_history', url: hdel.dataset.hdel, time: Number(hdel.dataset.time) });
+    return;
+  }
   const item = e.target.closest('.item[data-url]');
   if (item) send({ cmd: 'open', url: item.dataset.url, newTab: e.ctrlKey });
 });
@@ -875,6 +950,8 @@ function renderSettings(body) {
         <div class="actions" style="margin:8px 0 0"><button class="btn" id="update-check">Vérifier maintenant</button></div></div>
       <label class="check"><input type="checkbox" id="devdock-opt" ${c.devtools_docked ? 'checked' : ''}> Outils de développement (F12) ancrés à droite de la page</label>
       <div class="field"><small>Windows. Ouvre un port de débogage local (127.0.0.1, inaccessible depuis le réseau). Prend effet au prochain démarrage.</small></div>
+      <label class="check"><input type="checkbox" id="pwd-opt" ${c.save_passwords ? 'checked' : ''}> Proposer d'enregistrer les mots de passe et les remplir automatiquement</label>
+      <div class="field"><small>Windows. Mots de passe chiffrés par le moteur dans votre profil Nyx, jamais en navigation privée. « Effacer cookies et cache » ne les supprime pas.</small></div>
       <label class="check"><input type="checkbox" id="bmbar-opt" ${c.show_bookmarks_bar ? 'checked' : ''}> Afficher la barre de favoris (Ctrl+Maj+B)</label>
       <div class="field"><span class="label">Bloqueur de pubs</span><small>Toujours actif partout : onglets, musique, panneaux et mini-lecteur.</small></div>
       <div class="field"><label for="extra">Domaines bloqués en plus (un par ligne)</label>
@@ -904,6 +981,7 @@ function renderSettings(body) {
     c.video_popout_button = $('#popout-btn').checked;
     c.auto_popout = $('#auto-popout').checked;
     c.show_bookmarks_bar = $('#bmbar-opt').checked;
+    c.save_passwords = $('#pwd-opt').checked;
     c.devtools_docked = $('#devdock-opt').checked;
     c.auto_update = $('#autoupdate-opt').checked;
     c.update_repo = $('#update-repo').value.trim().replace(/^https?:\/\/github\.com\//, '').replace(/\/+$/, '');
@@ -958,6 +1036,7 @@ window.addEventListener('keydown', (e) => {
   else if (ctrl && e.shiftKey && k === 'm') { togglePanel('music'); e.preventDefault(); return; }
   else if (e.altKey && k === 'p') msg = { cmd: 'popout_active' };
   else if (ctrl && k === 't') msg = { cmd: 'new_tab' };
+  else if (ctrl && k === 'n' && !e.shiftKey) msg = { cmd: 'new_window' };
   else if (ctrl && k === 'w') msg = { cmd: 'close_tab' };
   else if (ctrl && (k === 'l' || k === 'k')) { nyx.focusAddress(); e.preventDefault(); return; }
   else if (ctrl && k === 'd') msg = { cmd: 'bookmark' };
