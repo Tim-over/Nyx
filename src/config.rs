@@ -53,6 +53,9 @@ pub struct Config {
     pub config_version: u32,
     /// Largeur du panneau des outils de développement.
     pub devtools_width: f64,
+    /// PC à deux cartes graphiques : dessiner avec la carte dédiée. Les images des pages vont dans
+    /// sa mémoire au lieu de la RAM, mais la batterie se vide plus vite. Prend effet au démarrage.
+    pub dedicated_gpu: bool,
     /// Vérifier les mises à jour sur GitHub au lancement.
     pub auto_update: bool,
     /// Proposer d'enregistrer les mots de passe et les remplir automatiquement (Windows).
@@ -89,6 +92,7 @@ impl Default for Config {
             devtools_docked: false,
             config_version: CONFIG_VERSION,
             devtools_width: 480.0,
+            dedicated_gpu: false,
             auto_update: true,
             save_passwords: true,
             update_repo: "Tim-over/Nyx".into(),

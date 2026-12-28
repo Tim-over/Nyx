@@ -35,7 +35,7 @@ native = []
 # Blocage réseau WebView2 (mêmes versions que celles utilisées par wry)
 [target.'cfg(windows)'.dependencies]
 webview2-com = "0.39"
-windows = { version = "0.62", features = ["Win32_System_Com"] }
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Com", "Win32_System_ProcessStatus", "Win32_System_Threading"] }
 
 # Intègre l'icône et les informations de version dans Nyx.exe (Windows uniquement)
 [target.'cfg(windows)'.build-dependencies]

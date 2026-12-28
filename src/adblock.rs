@@ -240,8 +240,39 @@ pub fn page_script(rules: &[String]) -> String {
     }});
   }}
 
-  // 3b. Filet de sécurité : si une pub passe quand même, on la coupe et on la saute.
+  // 3b. Message « les bloqueurs de pub ne sont pas autorisés ».
+  // Le masquer ne suffit pas : YouTube le croit toujours affiché et VERROUILLE le défilement
+  // de la page (elle remonte dès qu'on descend). On le ferme donc vraiment, puis on relance la
+  // vidéo, une seule fois : fermé, il n'est plus « opened », la pause de l'utilisateur est respectée.
+  const POPUPS = 'tp-yt-paper-dialog, tp-yt-iron-dropdown';
+  const closeEnforcement = () => {{
+    for (const message of document.querySelectorAll('ytd-enforcement-message-view-model')) {{
+      const popup = message.closest(POPUPS);
+      if (!popup || !popup.opened) continue;
+      popup.close();
+      setTimeout(() => {{
+        const v = document.querySelector('.html5-video-player video');
+        if (v && v.paused) v.play().catch(() => {{}});
+      }}, 300);
+    }}
+  }};
+  // Même verrou avec toute autre fenêtre ouverte mais invisible : on la ferme dès que
+  // l'utilisateur essaie de défiler.
+  let lastWheel = 0;
+  window.addEventListener('wheel', () => {{
+    if (Date.now() - lastWheel < 500) return;
+    lastWheel = Date.now();
+    safe(() => {{
+      closeEnforcement();
+      for (const popup of document.querySelectorAll(POPUPS)) {{
+        if (popup.opened && popup.getClientRects().length === 0) popup.close();
+      }}
+    }});
+  }}, {{ capture: true, passive: true }});
+
+  // 3c. Filet de sécurité : si une pub passe quand même, on la coupe et on la saute.
   setInterval(() => safe(() => {{
+    closeEnforcement();
     const player = document.querySelector('#movie_player, .html5-video-player');
     if (!player) return;
     const adShowing = player.classList.contains('ad-showing') || player.classList.contains('ad-interrupting');
@@ -261,25 +292,6 @@ pub fn page_script(rules: &[String]) -> String {
       '.ytp-skip-ad-button, .ytp-ad-skip-button, .ytp-ad-skip-button-modern, .ytp-ad-skip-button-container button'
     ).forEach(b => b.click());
   }}), 250);
-
-  // 3c. Message « les bloqueurs de pub ne sont pas autorisés » : masqué (CSS).
-  // On relance la vidéo UNE fois, au moment où le message APPARAÎT (YouTube met alors la
-  // vidéo en pause). Surtout pas en boucle : YouTube garde ce message caché dans la page,
-  // et une boucle annulerait chaque pause de l'utilisateur.
-  safe(() => {{
-    new MutationObserver(muts => {{
-      for (const m of muts) for (const n of m.addedNodes) {{
-        if (n.nodeType === 1 && (n.matches('ytd-enforcement-message-view-model') ||
-            (n.querySelector && n.querySelector('ytd-enforcement-message-view-model')))) {{
-          setTimeout(() => {{
-            const v = document.querySelector('.html5-video-player video');
-            if (v && v.paused) v.play().catch(() => {{}});
-          }}, 300);
-          return;
-        }}
-      }}
-    }}).observe(document, {{ childList: true, subtree: true }});
-  }});
 }})();"#
     )
 }

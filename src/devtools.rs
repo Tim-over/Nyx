@@ -74,7 +74,7 @@ impl Browser {
             self.close_dock();
             return;
         }
-        if (self.devtools_port.is_none() || !self.open_dock_for_active())
+        if (self.engine.devtools_port().is_none() || !self.open_dock_for_active())
             && let Some(v) = self.active_view() {
                 v.open_devtools();
             }
@@ -82,7 +82,7 @@ impl Browser {
 
     /// Ouvre le panneau pour l'onglet actif. Renvoie faux si l'onglet est introuvable.
     fn open_dock_for_active(&mut self) -> bool {
-        let Some(port) = self.devtools_port else { return false };
+        let Some(port) = self.engine.devtools_port() else { return false };
         let Some(tab) = self.tabs.get(self.active) else { return false };
         let (tab_id, url, title) = (tab.id, tab.url.clone(), tab.title.clone());
 

@@ -13,12 +13,19 @@
     color: var(--text); font: 14px "Segoe UI", system-ui, sans-serif;
   }
 
-  /* ---------- Fond « aurore » : taches de couleur qui dérivent lentement ---------- */
+  /* ---------- Fond « aurore » : taches de couleur qui dérivent lentement ----------
+     Le flou est dessiné dans le dégradé. Un `filter: blur(90px)` donnerait la même image, mais
+     le GPU devrait refaire le flou de trois disques géants à chaque image, en permanence. */
   #aurora { position: fixed; inset: 0; z-index: -1; overflow: hidden; background: var(--bg); }
-  #aurora i { position: absolute; width: 60vmax; height: 60vmax; border-radius: 50%; filter: blur(90px); opacity: .32; }
-  #aurora i:nth-child(1) { background: var(--accent); top: -30vmax; left: -10vmax; animation: drift1 26s ease-in-out infinite alternate; }
-  #aurora i:nth-child(2) { background: color-mix(in srgb, var(--accent) 40%, #4d7cff); top: -20vmax; right: -25vmax; opacity: .22; animation: drift2 32s ease-in-out infinite alternate; }
-  #aurora i:nth-child(3) { background: color-mix(in srgb, var(--accent) 55%, #9b5cff); bottom: -40vmax; left: 20vmax; opacity: .16; animation: drift3 38s ease-in-out infinite alternate; }
+  #aurora i { position: absolute; width: calc(60vmax + 360px); height: calc(60vmax + 360px); margin: -180px; opacity: .32;
+    background: radial-gradient(closest-side, var(--c) calc(100% - 360px),
+      color-mix(in srgb, var(--c) 84%, transparent) calc(100% - 270px), color-mix(in srgb, var(--c) 50%, transparent) calc(100% - 180px),
+      color-mix(in srgb, var(--c) 16%, transparent) calc(100% - 90px), color-mix(in srgb, var(--c) 2%, transparent) calc(100% - 20px), transparent); }
+  #aurora i:nth-child(1) { --c: var(--accent); top: -30vmax; left: -10vmax; animation: drift1 26s ease-in-out infinite alternate; }
+  #aurora i:nth-child(2) { --c: color-mix(in srgb, var(--accent) 40%, #4d7cff); top: -20vmax; right: -25vmax; opacity: .22; animation: drift2 32s ease-in-out infinite alternate; }
+  #aurora i:nth-child(3) { --c: color-mix(in srgb, var(--accent) 55%, #9b5cff); bottom: -40vmax; left: 20vmax; opacity: .16; animation: drift3 38s ease-in-out infinite alternate; }
+  /* Personne ne regarde (autre fenêtre, ou souris immobile) : l'animation s'arrête sur place */
+  .idle #aurora i { animation-play-state: paused; }
   :root.light #aurora i { opacity: .18; }
   @keyframes drift1 { to { transform: translate(18vmax, 10vmax) scale(1.15); } }
   @keyframes drift2 { to { transform: translate(-16vmax, 14vmax) scale(.9); } }
@@ -264,6 +271,14 @@
     $('#greeting').textContent = hour < 5 ? 'Bonne nuit' : hour < 18 ? 'Bonjour' : 'Bonsoir';
   };
   tick(); setInterval(tick, 5000);
+
+  // ---------- Fond animé seulement quand on utilise la page ----------
+  let idleTimer;
+  const setIdle = (idle) => document.documentElement.classList.toggle('idle', idle);
+  const active = () => { setIdle(false); clearTimeout(idleTimer); idleTimer = setTimeout(() => setIdle(true), 20000); };
+  for (const type of ['mousemove', 'keydown', 'focus']) window.addEventListener(type, active, { passive: true });
+  window.addEventListener('blur', () => setIdle(true));
+  active();
 </script>
 </body>
 </html>

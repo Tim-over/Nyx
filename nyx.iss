@@ -80,5 +80,9 @@ Root: HKA; Subkey: "Software\RegisteredApplications"; ValueType: string; ValueNa
 Filename: "{app}\{#MyAppExe}"; Description: "{cm:LaunchProgram,{#MyAppName}}"; Flags: nowait postinstall skipifsilent
 Filename: "ms-settings:defaultapps"; Description: "Choisir Nyx comme navigateur par défaut (Paramètres Windows)"; Flags: shellexec nowait postinstall skipifsilent unchecked; Tasks: browser
 
+; Nyx peut tourner sans fenêtre (musique) : on l'arrête avant de désinstaller
+[UninstallRun]
+Filename: "{sys}\taskkill.exe"; Parameters: "/f /im {#MyAppExe}"; Flags: runhidden; RunOnceId: "StopNyx"
+
 ; Les données de l'utilisateur (%APPDATA%\Nyx : favoris, historique, réglages) sont
 ; volontairement conservées à la désinstallation.

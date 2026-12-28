@@ -5,7 +5,8 @@
 //! - une webview « interface » (HTML/CSS/JS) qui dessine les onglets,
 //!   la barre d'adresse, la barre latérale et les panneaux ;
 //! - une webview par onglet, posée par-dessus la zone de contenu ;
-//! - une webview « musique » persistante (continue de jouer quand le panneau est fermé) ;
+//! - UNE webview « musique » pour tout Nyx (music.rs), qui survit aux panneaux et aux fenêtres ;
+//! - une webview par panneau web OUVERT (détruite à la fermeture du panneau) ;
 //! - une petite fenêtre « mini-lecteur » toujours au premier plan pour les vidéos en pop-up.
 //!
 //! Le moteur de rendu est celui du système : WebView2 (Chromium) sous Windows,
@@ -19,10 +20,15 @@
 mod adblock;
 mod config;
 mod devtools;
+mod diagnostics;
 mod downloads;
+mod engine;
 mod instance;
+mod lifecycle;
 mod menus;
 mod multiwin;
+mod music;
+mod power;
 mod updater;
 #[cfg(all(windows, feature = "native"))]
 mod netblock;
@@ -44,7 +50,7 @@ use tao::{
 };
 use wry::{
     http::{header::CONTENT_TYPE, Request, Response},
-    BackgroundThrottlingPolicy, NewWindowResponse, PageLoadEvent, Rect, WebContext, WebView, WebViewBuilder,
+    BackgroundThrottlingPolicy, NewWindowResponse, PageLoadEvent, Rect, WebView, WebViewBuilder,
 };
 
 // ---- Dimensions de l'interface (en pixels logiques) ----
@@ -67,6 +73,7 @@ const TICK: Duration = Duration::from_secs(5);
 // ---- Fichiers de l'interface, intégrés dans l'exécutable ----
 const UI_HTML: &str = include_str!("ui/ui.html");
 const HOME_HTML: &str = include_str!("ui/home.html");
+const MEMORY_HTML: &str = include_str!("ui/memory.html");
 const THEMES_JS: &str = include_str!("ui/themes.js");
 const TAB_SCRIPT: &str = include_str!("ui/tab.js");
 const PLAYER_SCRIPT: &str = include_str!("ui/player.js");
@@ -110,6 +117,10 @@ enum UserEvent {
     PlayerTime(f64),
     /// Titre de la page d'un panneau web (fenêtre, panneau, titre).
     PanelTitle(u32, String, String),
+    /// Titre de la page du lecteur musical (il n'appartient à aucune fenêtre).
+    MusicTitle(String),
+    /// Lien « nouvelle fenêtre » ouvert depuis un panneau ou le lecteur musical.
+    PanelLink(String),
     /// URL envoyée par un second lancement de Nyx ("" = afficher la fenêtre).
     External(String),
     /// Téléchargements : début, progression, fin.
@@ -118,6 +129,8 @@ enum UserEvent {
     DownloadsUi(String),
     /// Message JSON venant d'un menu clic droit ou de la fenêtre « Ajouter / Modifier ».
     PopupUi(String),
+    /// Relevé demandé par la page « Diagnostic mémoire » (onglet, mesures).
+    MemoryReport(u32, Value),
     /// Résultat d'une vérification de mise à jour.
     Update(updater::UpdateEvent),
 }
@@ -148,13 +161,26 @@ struct Tab {
     loading: bool,
     incognito: bool,
     zoom: f64,
+    /// Dernier moment où l'onglet a été affiché (ou a joué du son).
     last_active: Instant,
+    /// Vidéo de cet onglet affichée en « image dans l'image » : page à ne pas geler.
+    pip: bool,
+    rest: Rest,
+}
+
+/// Niveau de repos de la page d'un onglet caché (voir power.rs).
+#[derive(Clone, Copy, PartialEq)]
+enum Rest {
+    Awake,
+    Low,
+    Suspended,
 }
 
 /// Fenêtre flottante qui affiche une vidéo par-dessus les autres applications.
 struct MiniPlayer {
-    window: Window,
+    // Webview avant fenêtre : Rust détruit les champs dans l'ordre de déclaration
     view: WebView,
+    window: Window,
     /// Onglet d'où vient la vidéo.
     source_tab: u32,
     /// Ouvert automatiquement en quittant l'onglet => revient seul quand on y retourne.
@@ -163,8 +189,8 @@ struct MiniPlayer {
 
 /// Fenêtre déroulante « Téléchargements », sous le bouton de la barre d'outils.
 struct DownloadsPopup {
-    window: Window,
     view: WebView,
+    window: Window,
 }
 
 /// État global du navigateur (vit sur le thread principal).
@@ -173,10 +199,10 @@ struct Browser {
     win_key: u32,
     others: Vec<multiwin::WinSlot>,
     next_win_key: u32,
-    window: Window,
+    // L'interface est déclarée avant sa fenêtre : elle est détruite en premier
     ui: WebView,
+    window: Window,
     proxy: EventLoopProxy<UserEvent>,
-    web_context: WebContext,
     /// Partagé avec le gestionnaire du protocole interne (autre thread).
     config: Arc<Mutex<Config>>,
     bookmarks: Vec<Shortcut>,
@@ -186,10 +212,15 @@ struct Browser {
     next_id: u32,
     /// Panneau ouvert : "bookmarks", "history", "settings", "music", "web-0"… ou rien.
     panel: Option<String>,
-    /// Webviews des panneaux web, créées au premier usage puis gardées en vie
-    /// (la musique continue, les conversations Claude/ChatGPT restent ouvertes).
+    /// Webview du panneau web ouvert (détruite à sa fermeture). La musique est à part, dans `music`.
     panel_views: HashMap<String, WebView>,
     panel_titles: HashMap<String, String>,
+    /// Dernière adresse de chaque panneau web fermé, pour le rouvrir au même endroit.
+    panel_urls: HashMap<String, String>,
+    /// Lecteur musical, commun à toutes les fenêtres.
+    music: music::MusicManager,
+    /// Plus aucune fenêtre affichée : seule la musique tourne (voir lifecycle.rs).
+    background: bool,
     player: Option<MiniPlayer>,
     /// Onglets fermés récemment (pour Ctrl+Maj+T).
     closed: Vec<String>,
@@ -222,14 +253,16 @@ struct Browser {
     quit_requested: bool,
     /// Outils de développement ancrés à droite (Windows).
     dock: Option<devtools::Dock>,
-    /// Port de débogage local du moteur des onglets (None = ancrage indisponible).
-    devtools_port: Option<u16>,
     /// Une vidéo (ou une page) est en plein écran : la page couvre tout l'écran.
     fullscreen: bool,
+    /// Fenêtre réduite dans la barre des tâches : ses pages sont cachées.
+    minimized: bool,
     /// Barre d'information affichée sous la barre d'outils (texte + bouton), ou rien.
     infobar: Option<Value>,
     /// Installateur téléchargé quand Nyx ne peut pas se remplacer lui-même.
     pending_release: Option<updater::Release>,
+    /// Moteur partagé, en dernier : il doit survivre à toutes les webviews.
+    engine: engine::Engine,
 }
 
 fn main() {
@@ -249,9 +282,14 @@ fn main() {
 
     // Fenêtre principale, à la taille et à la place de la dernière fois.
     let placement = session.window.clone().map(multiwin::Placement::Saved);
-    let (window, ui) =
-        multiwin::create_window(&event_loop, &proxy, 0, &config.accent_color, &config.theme, placement.as_ref(), None)
-            .expect("impossible de créer la fenêtre");
+    // Les données du moteur (cookies, cache…) vont dans %APPDATA%\Nyx\profile.
+    // Port de débogage fixé au démarrage : le moteur ne peut pas changer ses options en cours de route.
+    let mut engine =
+        engine::Engine::new(config::data_dir().join("profile"), &config);
+    let (window, ui) = multiwin::create_window(
+        &event_loop, &proxy, &mut engine, 0, &config.accent_color, &config.theme, placement.as_ref(), None,
+    )
+    .expect("impossible de créer la fenêtre");
 
     // Écoute des lancements suivants (instance unique).
     let ext_proxy = proxy.clone();
@@ -266,8 +304,6 @@ fn main() {
         window,
         ui,
         proxy,
-        // Les données du moteur (cookies, cache…) vont dans %APPDATA%\Nyx\profile
-        web_context: WebContext::new(Some(config::data_dir().join("profile"))),
         config: Arc::new(Mutex::new(config.clone())),
         bookmarks: config::load("bookmarks.json"),
         history: config::load("history.json"),
@@ -277,6 +313,9 @@ fn main() {
         panel: None,
         panel_views: HashMap::new(),
         panel_titles: HashMap::new(),
+        panel_urls: HashMap::new(),
+        music: music::MusicManager::new(&event_loop),
+        background: false,
         player: None,
         closed: Vec::new(),
         saved_session: session.clone(),
@@ -297,10 +336,10 @@ fn main() {
         quit_requested: false,
         dock: None,
         fullscreen: false,
+        minimized: false,
         infobar: None,
         pending_release: None,
-        // Fixé au démarrage : le moteur ne peut pas changer ses options en cours de route
-        devtools_port: devtools::pick_port(config.devtools_docked),
+        engine,
     };
 
     // Restauration des onglets : ils sont recréés en veille, seul l'onglet actif se charge.
@@ -332,7 +371,18 @@ fn main() {
         updater::check_in_background(config.update_repo.clone(), browser.proxy.clone(), false);
     }
 
+    let mut running = Some(browser);
     event_loop.run(move |event, target, control_flow| {
+        // Fin de la boucle (Quitter, mise à jour, arrêt de Windows) : `run` termine ensuite le
+        // processus sans rien détruire, il faut donc libérer les webviews ici.
+        if matches!(event, Event::LoopDestroyed) {
+            if let Some(browser) = running.take() {
+                browser.shutdown();
+            }
+            return;
+        }
+        let Some(browser) = running.as_mut() else { return };
+
         // Tâches de fond à intervalle fixe (même si des événements arrivent sans arrêt).
         let now = Instant::now();
         if now >= browser.next_tick {
@@ -383,16 +433,17 @@ fn main() {
                     return;
                 }
                 match event {
-                    WindowEvent::CloseRequested => {
-                        if browser.close_current_window() {
-                            browser.save_all();
-                            *control_flow = ControlFlow::Exit;
-                        }
-                    }
+                    // Croix, Alt+F4 : ferme la fenêtre, ne quitte jamais Nyx
+                    WindowEvent::CloseRequested => browser.close_current_window(),
                     WindowEvent::Resized(_) | WindowEvent::Moved(_) => {
                         // Les fenêtres flottantes ne suivraient pas : on les ferme.
                         browser.close_popups();
                         browser.remember_window();
+                        // Fenêtre réduite : rien à placer, mais des surfaces graphiques à rendre
+                        browser.update_minimized();
+                        if browser.minimized {
+                            return;
+                        }
                         browser.layout();
                         // Icône agrandir/restaurer et bordures de redimensionnement
                         browser.eval_ui("setMaximized", &json!(browser.window.is_maximized()));
@@ -401,7 +452,8 @@ fn main() {
                 }
             }
             Event::UserEvent(UserEvent::Ui(key, msg)) => {
-                if !browser.focus_win(key) {
+                // Fenêtre cachée : seuls des clics en retard peuvent encore arriver
+                if browser.background || !browser.focus_win(key) {
                     return;
                 }
                 if let Ok(value) = serde_json::from_str::<Value>(&msg) {
@@ -430,7 +482,8 @@ fn main() {
                 }
             }
             Event::UserEvent(UserEvent::Tab(id, ev)) => {
-                if browser.focus_tab_owner(id) {
+                // En arrière-plan, il ne reste que des messages en retard de pages détruites
+                if !browser.background && browser.focus_tab_owner(id) {
                     browser.handle_tab_event(id, ev, target);
                 }
             }
@@ -462,7 +515,23 @@ fn main() {
                 browser.eval_ui("setPanelTitle", &json!({ "id": id, "title": title }));
                 browser.panel_titles.insert(id, title);
             }
+            Event::UserEvent(UserEvent::MusicTitle(title)) => browser.set_music_title(title),
+            Event::UserEvent(UserEvent::PanelLink(url)) => {
+                // Sans fenêtre affichée, une page ne doit pas pouvoir rouvrir Nyx toute seule
+                if !browser.background {
+                    browser.open_external(url);
+                }
+            }
             Event::UserEvent(UserEvent::External(url)) => browser.open_external(url),
+            Event::UserEvent(UserEvent::MemoryReport(tab_id, report)) => {
+                if browser.focus_tab_owner(tab_id)
+                    && let Some(index) = browser.index_of(tab_id)
+                    && is_internal(&browser.tabs[index].url)
+                    && let Some(view) = &browser.tabs[index].view
+                {
+                    let _ = view.evaluate_script(&format!("window.nyxMemory && nyxMemory({report})"));
+                }
+            }
             Event::UserEvent(UserEvent::Update(update)) => browser.handle_update(update),
             _ => {}
         }
@@ -524,8 +593,7 @@ impl Browser {
         if self.window.is_maximized() || self.fullscreen { 0.0 } else { RESIZE_BORDER }
     }
 
-    /// Zone d'un panneau web. Panneau fermé : on le pousse hors de la fenêtre
-    /// (au lieu de le cacher) pour que la musique continue sans être mise en pause.
+    /// Zone d'un panneau web (hors de la fenêtre si ce panneau n'est pas ouvert).
     fn panel_view_bounds(&self, id: &str) -> Rect {
         let size = self.window_logical_size();
         let top = self.top_height() + PANEL_HEADER_HEIGHT;
@@ -547,6 +615,7 @@ impl Browser {
             for view in self.panel_views.values() {
                 let _ = view.set_bounds(hidden);
             }
+            self.music.set_bounds(self.win_key, hidden);
             if let Some(dock) = &self.dock {
                 let _ = dock.view.set_bounds(hidden);
             }
@@ -560,6 +629,9 @@ impl Browser {
         }
         for (id, view) in &self.panel_views {
             let _ = view.set_bounds(self.panel_view_bounds(id));
+        }
+        if self.panel.as_deref() == Some("music") {
+            self.music.set_bounds(self.win_key, self.panel_view_bounds("music"));
         }
         if let Some(dock) = &self.dock {
             let _ = dock.view.set_bounds(self.dock_bounds());
@@ -609,17 +681,16 @@ impl Browser {
         // Options transmises au script des onglets
         let tab_options = json!({ "popoutButton": cfg.video_popout_button, "accent": cfg.accent_color });
 
-        // Sous Linux, un protocole ne peut être déclaré qu'une fois par profil (il sert ensuite
-        // à tous les onglets) ; sous Windows, chaque webview doit le déclarer.
-        let needs_protocol = !self.web_context.is_custom_protocol_registered(SCHEME);
+        let needs_protocol = self.engine.needs_protocol(SCHEME);
 
-        let mut builder = with_engine_args(WebViewBuilder::new_with_web_context(&mut self.web_context), self.devtools_port)
+        let mut builder = self
+            .engine
+            .builder()
             .with_url(url)
             .with_bounds(bounds)
             .with_incognito(incognito)
             .with_devtools(true)
             .with_hotkeys_zoom(true)
-            .with_autoplay(true)
             .with_initialization_script(format!("window.__NYX = {tab_options};\n{TAB_SCRIPT}"))
             .with_document_title_changed_handler(move |title| {
                 let _ = p_title.send_event(UserEvent::Tab(id, TabEvent::Title(title)));
@@ -649,12 +720,14 @@ impl Browser {
 
         match builder.build_as_child(&self.window) {
             Ok(view) => {
+                self.engine.remember(&view);
                 self.install_network_blocker(&view, &cfg);
                 self.install_native_features(&view, incognito);
                 Some(view)
             }
             Err(err) => {
                 eprintln!("Erreur de création d'onglet : {err}");
+                self.engine.forget();
                 None
             }
         }
@@ -675,6 +748,8 @@ impl Browser {
             incognito,
             zoom: 1.0,
             last_active: Instant::now(),
+            pip: false,
+            rest: Rest::Awake,
         });
         self.select(self.tabs.len() - 1);
     }
@@ -698,6 +773,8 @@ impl Browser {
             incognito: false,
             zoom: 1.0,
             last_active: Instant::now(),
+            pip: false,
+            rest: Rest::Awake,
         }
     }
 
@@ -736,12 +813,15 @@ impl Browser {
             self.tabs[index].view = view;
         }
         for (i, tab) in self.tabs.iter_mut().enumerate() {
-            if let Some(view) = &tab.view {
-                let _ = view.set_visible(i == index);
+            if i == index {
+                tab.wake();
+            } else if i == previous {
+                tab.rest();
+            } else if let Some(view) = &tab.view {
+                let _ = view.set_visible(false);
             }
         }
         let tab = &mut self.tabs[index];
-        tab.last_active = Instant::now();
         if let Some(view) = &tab.view {
             let _ = view.focus();
         }
@@ -790,7 +870,12 @@ impl Browser {
     /// Tâches de fond : veille des onglets, sauvegarde de la session.
     fn tick(&mut self) {
         self.poll_download_sizes();
-        self.sleep_idle_tabs();
+        if self.background {
+            self.release_background_views();
+        } else {
+            self.sleep_idle_tabs();
+            self.unload_closed_panels(); // ceux qu'un téléchargement avait retenus
+        }
         self.save_session();
         // L'historique survit lui aussi à un plantage (avant : écrit seulement à la fermeture)
         if std::mem::take(&mut self.history_dirty) {
@@ -798,28 +883,19 @@ impl Browser {
         }
     }
 
-    /// Met en veille les onglets inactifs depuis trop longtemps (économie de RAM).
+    /// Met en veille les onglets inactifs de TOUTES les fenêtres (économie de RAM).
     fn sleep_idle_tabs(&mut self) {
         let minutes = self.current_config().tab_sleep_minutes;
-        if minutes == 0 {
+        // Détruire une page coupe son téléchargement : on attend la fin
+        if minutes == 0 || self.has_active_downloads() {
             return;
         }
         let limit = Duration::from_secs(minutes * 60);
-        let active = self.active;
-        let playing_source = self.player.as_ref().map(|p| p.source_tab);
-        let mut changed = false;
-        for (i, tab) in self.tabs.iter_mut().enumerate() {
-            // Jamais l'onglet actif, ni un onglet privé (on perdrait son état),
-            // ni l'onglet d'où vient la vidéo en pop-up.
-            if i != active
-                && !tab.incognito
-                && Some(tab.id) != playing_source
-                && tab.view.is_some()
-                && tab.last_active.elapsed() > limit
-            {
-                tab.view = None;
-                changed = true;
-            }
+        // L'onglet d'où vient la vidéo du mini-lecteur reste chargé
+        let keep = self.player.as_ref().map(|p| p.source_tab);
+        let mut changed = lifecycle::rest_idle_tabs(&mut self.tabs, self.active, limit, keep);
+        for other in &mut self.others {
+            changed |= lifecycle::rest_idle_tabs(&mut other.tabs, other.active, limit, keep);
         }
         if changed {
             self.sync_ui();
@@ -866,14 +942,7 @@ impl Browser {
 
     /// URL reçue d'un autre lancement de Nyx (raccourci, lien cliqué dans une autre appli).
     fn open_external(&mut self, url: String) {
-        if self.window.is_minimized() {
-            self.window.set_minimized(false);
-        }
-        self.window.set_visible(true);
-        self.window.set_focus();
-        if !url.is_empty() {
-            self.new_tab(Some(url), false);
-        }
+        self.reveal(Some(url).filter(|u| !u.is_empty()));
     }
 
     fn set_zoom(&mut self, delta: f64) {
@@ -936,10 +1005,11 @@ impl Browser {
         let p_new = self.proxy.clone();
         let cfg = self.current_config();
         let theme = cfg.theme.clone();
-        let mut view_builder = with_engine_args(WebViewBuilder::new_with_web_context(&mut self.web_context), self.devtools_port)
+        let mut view_builder = self
+            .engine
+            .builder()
             .with_url(url)
             .with_bounds(full_bounds(&window))
-            .with_autoplay(true)
             .with_background_throttling(BackgroundThrottlingPolicy::Disabled)
             .with_initialization_script(format!("window.__NYX_START = {time};\n{PLAYER_SCRIPT}"))
             .with_ipc_handler(move |req: Request<String>| {
@@ -955,10 +1025,14 @@ impl Browser {
 
         match view_builder.build_as_child(&window) {
             Ok(view) => {
+                self.engine.remember(&view);
                 self.install_network_blocker(&view, &cfg);
                 self.player = Some(MiniPlayer { window, view, source_tab, auto });
             }
-            Err(err) => eprintln!("Erreur du mini-lecteur : {err}"),
+            Err(err) => {
+                eprintln!("Erreur du mini-lecteur : {err}");
+                self.engine.forget();
+            }
         }
     }
 
@@ -1006,42 +1080,81 @@ impl Browser {
         cfg.web_panels.get(index).map(|p| p.url.clone())
     }
 
-    /// Crée la webview d'un panneau au premier usage (elle reste ensuite en mémoire).
+    /// Crée la webview du panneau `id`, à l'adresse où on l'avait laissé.
     fn ensure_panel_view(&mut self, id: &str) {
-        if self.panel_views.contains_key(id) {
+        if let Some(view) = self.panel_views.get(id) {
+            let _ = view.set_visible(true); // gardé caché pendant un téléchargement
             return;
         }
-        let Some(url) = self.panel_url(id) else { return };
+        let Some(url) = self.panel_urls.get(id).cloned().or_else(|| self.panel_url(id)) else { return };
+        if let Some(view) = self.build_panel_view(id, &url, self.panel_view_bounds(id)) {
+            self.panel_views.insert(id.to_string(), view);
+        }
+    }
+
+    /// Construit la webview d'un panneau web ou du lecteur musical (`id` = "music").
+    fn build_panel_view(&mut self, id: &str, url: &str, bounds: Rect) -> Option<WebView> {
         let cfg = self.current_config();
-        let bounds = self.panel_view_bounds(id);
         let p_title = self.proxy.clone();
         let p_new = self.proxy.clone();
         let title_id = id.to_string();
         let win_key = self.win_key;
-        let mut builder = with_engine_args(WebViewBuilder::new_with_web_context(&mut self.web_context), self.devtools_port)
-            .with_url(&url)
+        let is_music = id == "music";
+        let mut builder = self
+            .engine
+            .builder()
+            .with_url(url)
             .with_bounds(bounds)
-            .with_autoplay(true)
-            // Continue de tourner même hors de la vue (musique, réponses de l'IA…)
-            .with_background_throttling(BackgroundThrottlingPolicy::Disabled)
             .with_document_title_changed_handler(move |title| {
-                let _ = p_title.send_event(UserEvent::PanelTitle(win_key, title_id.clone(), title));
+                let _ = p_title.send_event(if is_music {
+                    UserEvent::MusicTitle(title)
+                } else {
+                    UserEvent::PanelTitle(win_key, title_id.clone(), title)
+                });
             })
             // Liens « nouvelle fenêtre » : dans un onglet de Nyx
             .with_new_window_req_handler(move |url, _| {
-                let _ = p_new.send_event(UserEvent::External(url));
+                let _ = p_new.send_event(UserEvent::PanelLink(url));
                 NewWindowResponse::Deny
             });
+        if is_music {
+            // Utile à WebKit (macOS), qui coupe sinon les pages cachées ; sans effet sous Windows,
+            // où une page cachée qui joue du son n'est pas interrompue.
+            builder = builder.with_background_throttling(BackgroundThrottlingPolicy::Disabled);
+        }
         builder = with_download_handlers(builder, self.proxy.clone());
         builder = with_blocker_script(builder, &cfg);
         builder = with_web_theme(builder, &cfg.theme);
         match builder.build_as_child(&self.window) {
             Ok(view) => {
+                self.engine.remember(&view);
                 self.install_network_blocker(&view, &cfg);
                 self.install_download_tracker(&view);
-                self.panel_views.insert(id.to_string(), view);
+                Some(view)
             }
-            Err(err) => eprintln!("Erreur du panneau {id} : {err}"),
+            Err(err) => {
+                eprintln!("Erreur du panneau {id} : {err}");
+                self.engine.forget();
+                None
+            }
+        }
+    }
+
+    /// Webview du panneau ouvert dans la fenêtre courante (musique comprise).
+    fn open_panel_view(&self) -> Option<&WebView> {
+        match self.panel.as_deref()? {
+            "music" => self.music.view(),
+            id => self.panel_views.get(id),
+        }
+    }
+
+    /// Nouveau titre du lecteur : affiché par toutes les fenêtres (info-bulle, en-tête).
+    fn set_music_title(&mut self, title: String) {
+        let data = json!({ "id": "music", "title": title });
+        self.music.title = title;
+        self.eval_ui("setPanelTitle", &data);
+        for other in &self.others {
+            let _ = other.ui.evaluate_script(&format!("nyx.setPanelTitle({data})"));
         }
     }
 
@@ -1053,12 +1166,7 @@ impl Browser {
             cfg.music_service = url.clone();
             config::save("config.json", &*cfg);
         }
-        match self.panel_views.get("music") {
-            Some(view) => {
-                let _ = view.load_url(&url);
-            }
-            None => self.ensure_panel_view("music"),
-        }
+        self.music.load(&url); // sinon, chargé à la prochaine ouverture du panneau
     }
 
     // ------------------------------------------------------------------
@@ -1232,7 +1340,9 @@ impl Browser {
         let html = DOWNLOADS_HTML.replace("/*NYX_THEMES*/", THEMES_JS);
         // Fond de la couleur du thème pendant le chargement (au lieu du blanc par défaut)
         let background = if is_light_theme(&self.current_config().theme) { (250, 250, 252, 255) } else { (26, 26, 37, 255) };
-        let result = WebViewBuilder::new()
+        let result = self
+            .engine
+            .builder()
             .with_html(html)
             .with_background_color(background)
             .with_bounds(full_bounds(&window))
@@ -1246,7 +1356,10 @@ impl Browser {
                 self.downloads_popup = Some(DownloadsPopup { window, view });
                 self.downloads_unseen = 0;
             }
-            Err(err) => eprintln!("Erreur de la fenêtre des téléchargements : {err}"),
+            Err(err) => {
+                eprintln!("Erreur de la fenêtre des téléchargements : {err}");
+                self.engine.forget();
+            }
         }
     }
 
@@ -1415,15 +1528,7 @@ impl Browser {
         let id_arg = || msg["id"].as_u64().unwrap_or(0) as u32;
 
         match cmd {
-            "ready" => {
-                self.push_downloads();
-                self.eval_ui("setMaximized", &json!(self.window.is_maximized()));
-                self.push_config();
-                self.sync_ui();
-                for (id, title) in &self.panel_titles {
-                    self.eval_ui("setPanelTitle", &json!({ "id": id, "title": title }));
-                }
-            }
+            "ready" => self.push_all(),
             "navigate" => {
                 let url = self.resolve_input(&str_arg("text"));
                 self.navigate(url);
@@ -1493,17 +1598,7 @@ impl Browser {
                 self.sync_ui();
             }
             "panel" => {
-                self.panel = msg["name"].as_str().map(String::from);
-                if let Some(id) = self.panel.clone().filter(|id| is_web_panel(id)) {
-                    self.ensure_panel_view(&id);
-                    if let Some(view) = self.panel_views.get(&id) {
-                        let _ = view.focus();
-                    }
-                }
-                self.layout();
-                if self.panel.is_some() {
-                    self.push_lists();
-                }
+                self.open_panel(msg["name"].as_str().map(String::from));
             }
             "panel_resize" => {
                 // Glisser la poignée du panneau : nouvelle largeur (bornée)
@@ -1549,20 +1644,20 @@ impl Browser {
             "music_service" => self.set_music_service(str_arg("url")),
             "panel_in_tab" => {
                 if let Some(id) = self.panel.clone() {
-                    let url = self.panel_views.get(&id).and_then(|v| v.url().ok()).or_else(|| self.panel_url(&id));
+                    let url = self.open_panel_view().and_then(|v| v.url().ok()).or_else(|| self.panel_url(&id));
                     if let Some(url) = url {
                         self.new_tab(Some(url), false);
                     }
                 }
             }
             "panel_reload" => {
-                if let Some(view) = self.panel.as_ref().and_then(|id| self.panel_views.get(id)) {
+                if let Some(view) = self.open_panel_view() {
                     let _ = view.reload();
                 }
             }
             "panel_home" => {
                 if let Some(id) = self.panel.clone()
-                    && let (Some(view), Some(url)) = (self.panel_views.get(&id), self.panel_url(&id))
+                    && let (Some(view), Some(url)) = (self.open_panel_view(), self.panel_url(&id))
                 {
                     let _ = view.load_url(&url);
                 }
@@ -1658,13 +1753,19 @@ impl Browser {
                 if let Ok(new_cfg) = serde_json::from_value::<Config>(msg["config"].clone()) {
                     config::save("config.json", &new_cfg);
                     self.window.set_theme(Some(window_theme(&new_cfg.theme)));
+                    let panel_list = |cfg: &Config| cfg.web_panels.iter().map(|p| p.url.clone()).collect::<Vec<_>>();
+                    let panels_changed = panel_list(&self.current_config()) != panel_list(&new_cfg);
                     if let Ok(mut cfg) = self.config.lock() {
                         *cfg = new_cfg;
                     }
                     self.layout();
-                    // Les panneaux web ont pu changer : ils seront recréés à la prochaine ouverture.
-                    self.panel_views.retain(|id, _| id == "music");
-                    self.panel_titles.retain(|id, _| id == "music");
+                    // Le panneau web ouvert est recréé avec les nouveaux réglages (thème, bloqueur…).
+                    // Liste modifiée : les numéros ont pu changer, on oublie aussi les adresses.
+                    self.panel_views.clear();
+                    if panels_changed {
+                        self.panel_urls.clear();
+                        self.panel_titles.clear();
+                    }
                     if self.panel.as_deref().is_some_and(|id| id.starts_with("web-")) {
                         if let Some(id) = self.panel.clone() {
                             self.ensure_panel_view(&id);
@@ -1681,6 +1782,7 @@ impl Browser {
                     self.notify("Réglages enregistrés (certains s'appliquent aux nouveaux onglets)");
                 }
             }
+            "memory_page" => self.new_tab(Some(internal_url("memory")), false),
             "open_data_folder" => open_with_system(&config::data_dir().to_string_lossy()),
             "default_browser" => {
                 if cfg!(windows) {
@@ -1694,8 +1796,8 @@ impl Browser {
             }
             "win_minimize" => self.window.set_minimized(true),
             "win_maximize" => self.window.set_maximized(!self.window.is_maximized()),
-            // Croix de la fenêtre : ferme CETTE fenêtre (Nyx quitte si c'était la dernière)
-            "win_close" => return self.close_current_window(),
+            // Croix : ferme CETTE fenêtre. Si c'était la dernière, Nyx reste en arrière-plan
+            "win_close" => self.close_current_window(),
             "win_resize" => {
                 if !self.window.is_maximized()
                     && let Some(direction) = resize_direction(&str_arg("edge"))
@@ -1715,6 +1817,7 @@ impl Browser {
                 }
             }
             "infobar_close" => self.set_infobar(None),
+            // Bouton Quitter : seul chemin de l'interface vers l'arrêt complet
             "quit" => return true,
             _ => {}
         }
@@ -1737,6 +1840,9 @@ impl Browser {
             TabEvent::Loading(loading, url) => {
                 let tab = &mut self.tabs[index];
                 tab.loading = loading;
+                if loading {
+                    tab.pip = false; // la vidéo flottante disparaît avec l'ancienne page
+                }
                 tab.url = url;
                 // Page sans <title> : on affiche le nom du site plutôt que « Nouvel onglet ».
                 if !loading && tab.title == "Nouvel onglet" && !is_internal(&tab.url) {
@@ -1762,6 +1868,9 @@ impl Browser {
                         let auto = value["auto"].as_bool().unwrap_or(false);
                         self.open_player(target, id, &url, time, auto);
                     }
+                    "pip" => self.tabs[index].pip = value["on"].as_bool().unwrap_or(false),
+                    // Seulement depuis la page interne : un site n'a pas à connaître les autres pages
+                    "memory_report" if is_internal(&self.tabs[index].url) => self.request_memory_report(id),
                     "no_video" => self.notify("Aucune vidéo trouvée sur cette page"),
                     "speed_dial_save" => {
                         // Uniquement depuis la page d'accueil de Nyx : un site web ne doit pas
@@ -1833,20 +1942,25 @@ impl Browser {
     // ------------------------------------------------------------------
 
     fn eval_ui(&self, function: &str, data: &Value) {
+        // Interface gelée : `reveal` lui renverra tout l'état d'un coup
+        if self.background {
+            return;
+        }
         let _ = self.ui.evaluate_script(&format!("nyx.{function}({data})"));
     }
 
     /// Envoie l'état des onglets et de la barre d'adresse à l'interface.
-    /// (Les autres fenêtres reçoivent seulement les favoris, pour leur barre de favoris.)
     fn sync_ui(&self) {
-        if !self.others.is_empty() {
-            let bookmarks = json!(self.bookmarks);
-            for other in &self.others {
-                let _ = other.ui.evaluate_script(&format!("nyx.setBookmarks({bookmarks})"));
-            }
+        self.eval_ui("update", &self.window_state_json(&self.tabs, self.active));
+        // Les autres fenêtres suivent : favoris modifiés, onglets mis en veille
+        for other in &self.others {
+            let data = self.window_state_json(&other.tabs, other.active);
+            let _ = other.ui.evaluate_script(&format!("nyx.update({data})"));
         }
-        let tabs: Vec<Value> = self
-            .tabs
+    }
+
+    fn window_state_json(&self, tabs: &[Tab], active: usize) -> Value {
+        let list: Vec<Value> = tabs
             .iter()
             .map(|t| {
                 json!({
@@ -1859,21 +1973,18 @@ impl Browser {
                 })
             })
             .collect();
-        let current = self.tabs.get(self.active);
+        let current = tabs.get(active);
         let url = current.map(|t| t.url.clone()).unwrap_or_default();
-        self.eval_ui(
-            "update",
-            &json!({
-                "tabs": tabs,
-                "activeId": current.map(|t| t.id),
-                "url": if is_internal(&url) { String::new() } else { url.clone() },
-                "bookmarked": self.bookmarks.iter().any(|b| b.url == url),
-                "zoom": current.map(|t| t.zoom).unwrap_or(1.0),
-                "incognito": current.map(|t| t.incognito).unwrap_or(false),
-                "shield": !is_internal(&url),
-                "bookmarks": self.bookmarks,
-            }),
-        );
+        json!({
+            "tabs": list,
+            "activeId": current.map(|t| t.id),
+            "url": if is_internal(&url) { String::new() } else { url.clone() },
+            "bookmarked": self.bookmarks.iter().any(|b| b.url == url),
+            "zoom": current.map(|t| t.zoom).unwrap_or(1.0),
+            "incognito": current.map(|t| t.incognito).unwrap_or(false),
+            "shield": !is_internal(&url),
+            "bookmarks": self.bookmarks,
+        })
     }
 
     /// Envoie les réglages à l'interface de TOUTES les fenêtres.
@@ -1978,24 +2089,6 @@ fn with_frameless(builder: WindowBuilder) -> WindowBuilder {
     builder
 }
 
-/// Options de démarrage du moteur (Windows) pour toutes les pages du profil.
-/// Elles doivent être IDENTIQUES pour toutes ces pages (onglets, panneaux, mini-lecteur),
-/// sinon WebView2 refuse de créer la page. On reprend les options par défaut de wry
-/// (toutes nos pages du profil ont la lecture automatique activée) + le port de débogage.
-fn with_engine_args(builder: WebViewBuilder<'_>, devtools_port: Option<u16>) -> WebViewBuilder<'_> {
-    #[cfg(windows)]
-    if let Some(port) = devtools_port {
-        use wry::WebViewBuilderExtWindows;
-        return builder.with_additional_browser_args(format!(
-            "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection \
-             --autoplay-policy=no-user-gesture-required \
-             --remote-debugging-port={port}"
-        ));
-    }
-    let _ = devtools_port;
-    builder
-}
-
 /// Bord saisi à la souris (fenêtre ou mini-lecteur) -> sens de redimensionnement.
 fn resize_direction(edge: &str) -> Option<ResizeDirection> {
     Some(match edge {
@@ -2049,14 +2142,14 @@ fn with_web_theme<'a>(builder: WebViewBuilder<'a>, theme: &str) -> WebViewBuilde
 fn serve_internal(req: &Request<Vec<u8>>, config: &Arc<Mutex<Config>>) -> Response<Cow<'static, [u8]>> {
     let path = req.uri().path().trim_matches('/');
     let cfg = config.lock().map(|c| c.clone()).unwrap_or_default();
+    let page = |html: &str| {
+        html.replace("/*NYX_THEMES*/", THEMES_JS)
+            .replace("/*NYX_CONFIG*/null", &serde_json::to_string(&cfg).unwrap_or_else(|_| "null".into()))
+            .into_bytes()
+    };
     let (mime, body): (&str, Vec<u8>) = match path {
-        "" | "home" => (
-            "text/html; charset=utf-8",
-            HOME_HTML
-                .replace("/*NYX_THEMES*/", THEMES_JS)
-                .replace("/*NYX_CONFIG*/null", &serde_json::to_string(&cfg).unwrap_or_else(|_| "null".into()))
-                .into_bytes(),
-        ),
+        "" | "home" => ("text/html; charset=utf-8", page(HOME_HTML)),
+        "memory" => ("text/html; charset=utf-8", page(MEMORY_HTML)),
         // Seul le fichier choisi dans les réglages est servi, jamais un chemin venant de la page.
         "wallpaper" => match std::fs::read(&cfg.wallpaper) {
             Ok(bytes) => (image_mime(&cfg.wallpaper), bytes),

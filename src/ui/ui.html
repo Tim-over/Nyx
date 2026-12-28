@@ -253,8 +253,11 @@
     opacity: 0; transition: opacity .3s; }
   #loadbar.on { opacity: 1; }
   #loadbar i { position: absolute; top: 0; bottom: 0; width: 40%; border-radius: 2px;
-    background: linear-gradient(90deg, transparent, var(--accent), transparent); animation: loadslide 1.1s ease-in-out infinite; }
-  @keyframes loadslide { from { left: -40%; } to { left: 100%; } }
+    background: linear-gradient(90deg, transparent, var(--accent), transparent); }
+  /* Animée seulement pendant un chargement : invisible mais animée, elle faisait redessiner
+     toute l'interface 60 fois par seconde. `transform` évite aussi de recalculer la mise en page. */
+  #loadbar.on i { animation: loadslide 1.1s ease-in-out infinite; }
+  @keyframes loadslide { from { transform: translateX(-100%); } to { transform: translateX(250%); } }
 
   /* Onglets : apparition, indicateur lumineux */
   .tab { transition: background .15s, color .15s; }
@@ -336,6 +339,9 @@
   <div class="spacer"></div>
   <button class="side-btn" data-panel="settings" title="Réglages" aria-label="Réglages">
     <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>
+  </button>
+  <button class="side-btn" id="quit-btn" title="Quitter Nyx (arrête aussi la musique)" aria-label="Quitter Nyx">
+    <svg viewBox="0 0 24 24"><path d="M12 3v9"/><path d="M6.4 6.6a8 8 0 1 0 11.2 0"/></svg>
   </button>
 </nav>
 
@@ -479,6 +485,8 @@ window.nyx = {
     if (state.panel && state.panel !== 'settings') renderPanel();
   },
   togglePanel(name) { togglePanel(name); },
+  // Panneau fermé par Rust (lecteur musical repris par une autre fenêtre, réouverture de Nyx)
+  closePanel() { if (state.panel) showPanel(null); },
   // Favoris modifiés dans une autre fenêtre : la barre de favoris suit
   setBookmarks(list) { state.bookmarks = list; renderBookmarksBar(); },
   setPanelTitle({ id, title }) {
@@ -746,6 +754,7 @@ $('#sidebar').addEventListener('click', (e) => {
   if (b) togglePanel(b.dataset.panel);
 });
 $('#panel-close').onclick = () => togglePanel(null);
+$('#quit-btn').onclick = () => send({ cmd: 'quit' });
 $('#side-add').onclick = () => send({ cmd: 'sidebar_add' });
 // Clic droit : raccourci, panneau web, ou espace vide de la barre
 $('#sidebar').addEventListener('contextmenu', (e) => {
@@ -763,11 +772,16 @@ $('#tabs').addEventListener('contextmenu', (e) => {
 
 // Panneaux ---------------------------------------------------------------
 function togglePanel(name) {
-  state.panel = state.panel === name ? null : name;
+  const next = state.panel === name ? null : name;
+  // État mis à jour avant l'envoi, dessin après : Rust répond avec les listes à afficher
+  showPanel(next);
+  send({ cmd: 'panel', name: next });
+}
+function showPanel(name) {
+  state.panel = name;
   $('#panel').classList.toggle('hidden', !state.panel);
   applyPanelWidth();
   document.querySelectorAll('[data-panel]').forEach(b => b.classList.toggle('active', b.dataset.panel === state.panel));
-  send({ cmd: 'panel', name: state.panel });
   renderPanel();
 }
 
@@ -958,15 +972,18 @@ function renderSettings(body) {
         <textarea id="extra" spellcheck="false">${esc(c.extra_blocked_domains.join('\n'))}</textarea></div>
       <label class="check"><input type="checkbox" id="restore" ${c.restore_session ? 'checked' : ''}> Rouvrir les onglets au démarrage</label>
       <div class="field"><label for="sleep">Mettre en veille les onglets inactifs après (minutes)</label>
-        <input type="number" id="sleep" min="0" max="1440" value="${c.tab_sleep_minutes}"><small>0 = jamais. Libère la RAM des onglets oubliés.</small></div>
+        <input type="number" id="sleep" min="0" max="1440" value="${c.tab_sleep_minutes}"><small>0 = jamais. Libère la RAM des onglets oubliés (sauf s'ils jouent du son).</small></div>
+      <label class="check"><input type="checkbox" id="gpu-opt" ${c.dedicated_gpu ? 'checked' : ''}> Utiliser la carte graphique dédiée</label>
+      <div class="field"><small>Pour les PC à deux cartes graphiques : les pages utilisent la mémoire de la carte au lieu de la RAM, mais la batterie se vide plus vite. Quittez puis relancez Nyx pour l'appliquer.</small></div>
       <div class="field"><span class="label">Raccourcis de la barre latérale</span>${listEditor('sidebar')}</div>
-      <div class="field"><span class="label">Panneaux web (restent ouverts en fond)</span>${listEditor('web_panels')}
+      <div class="field"><span class="label">Panneaux web (fermés, ils ne prennent plus de RAM)</span>${listEditor('web_panels')}
         <small>S'affichent à gauche, à côté de la page : Finance, IA, messageries…</small></div>
       <div class="field"><span class="label">Page d'accueil</span>${listEditor('speed_dial')}</div>
       <div class="actions">
         <button class="btn primary" id="save">Enregistrer</button>
         <button class="btn" id="clear-data">Effacer cookies et cache</button>
         <button class="btn" id="open-folder">Ouvrir le dossier de données</button>
+        <button class="btn" id="memory-page">Diagnostic mémoire</button>
         <button class="btn" id="default-browser">Navigateur par défaut…</button>
       </div>
       <div class="field"><small>Fichiers de configuration : ${esc(state.dataDir)}</small></div>`;
@@ -983,6 +1000,7 @@ function renderSettings(body) {
     c.show_bookmarks_bar = $('#bmbar-opt').checked;
     c.save_passwords = $('#pwd-opt').checked;
     c.devtools_docked = $('#devdock-opt').checked;
+    c.dedicated_gpu = $('#gpu-opt').checked;
     c.auto_update = $('#autoupdate-opt').checked;
     c.update_repo = $('#update-repo').value.trim().replace(/^https?:\/\/github\.com\//, '').replace(/\/+$/, '');
     c.restore_session = $('#restore').checked;
@@ -1018,6 +1036,7 @@ function renderSettings(body) {
     }
     else if (el.id === 'clear-data') send({ cmd: 'clear_data' });
     else if (el.id === 'open-folder') send({ cmd: 'open_data_folder' });
+    else if (el.id === 'memory-page') send({ cmd: 'memory_page' });
     else if (el.id === 'default-browser') send({ cmd: 'default_browser' });
     else if (el.id === 'update-check') send({ cmd: 'update_check' });
   };

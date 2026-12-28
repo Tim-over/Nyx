@@ -11,7 +11,9 @@ pop-up, thèmes et tous les réglages dans des fichiers JSON.
 - **Les onglets sont gardés** : la session est sauvegardée toutes les 5 secondes, donc vos onglets
   reviennent même après un plantage ou une coupure. Seul l'onglet actif se recharge, les autres
   restent en veille jusqu'au clic.
-- **Mise en veille automatique** des onglets inactifs (libère la RAM, délai réglable)
+- **Mise en veille automatique** des onglets inactifs, dans toutes les fenêtres (délai réglable) :
+  cache réduit dès qu'on quitte l'onglet, page gelée au tiers du délai (Windows), puis détruite à la
+  fin. Un onglet qui joue du son ou une vidéo flottante n'est pas mis en veille (Windows)
 - Onglets privés, barre d'adresse intelligente (adresse ou recherche), favoris
 - Historique avec recherche ; une croix sur chaque ligne pour effacer une seule visite
 - Zoom par onglet, F12
@@ -31,6 +33,17 @@ pop-up, thèmes et tous les réglages dans des fichiers JSON.
 - Aussi : clic droit sur un onglet → « Déplacer dans une nouvelle fenêtre », ou **Ctrl+N**
 - Chaque fenêtre a ses onglets, ses panneaux, ses outils de développement ; la croix ne ferme
   que sa fenêtre ; toutes les fenêtres sont rouvertes au lancement suivant
+
+**Diagnostic mémoire** (Réglages → Diagnostic mémoire, Windows)
+- Mémoire et processeur de chaque processus, avec les pages qu'il contient et leur état réel
+- PC à deux cartes graphiques : Réglages → **Utiliser la carte graphique dédiée** met les images des
+  pages dans la mémoire de la carte au lieu de la RAM (la batterie se vide plus vite)
+- `tools/record-ram.cmd` enregistre les mêmes chiffres dans `target/mesures`, plus la mémoire vidéo
+
+**Fermer n'est pas quitter**
+- Croix de la **dernière** fenêtre : Nyx reste en arrière-plan, la musique continue, les pages des
+  onglets et des panneaux sont détruites. Relancer Nyx rouvre la fenêtre avec ses onglets
+- Bouton **Quitter** (tout en bas de la barre latérale) : arrête la musique et tout le processus
 
 **Mots de passe et saisie automatique**
 - Nyx propose d'enregistrer le mot de passe après une connexion et le remplit ensuite tout seul
@@ -88,12 +101,14 @@ pop-up, thèmes et tous les réglages dans des fichiers JSON.
 **Musique**
 - Panneau **Musique** dans la barre latérale (Ctrl+Maj+M) : Spotify, Deezer, YouTube Music,
   SoundCloud, Apple Music, Amazon Music, Tidal, Radio France
-- La musique **continue quand le panneau est fermé** ; le titre en cours s'affiche au survol de l'icône
+- La musique **continue quand le panneau est fermé, et même sans aucune fenêtre** ; le titre en cours s'affiche au survol de l'icône
+- Un seul lecteur pour toutes les fenêtres : l'ouvrir dans l'une le ferme dans l'autre
 - Les touches multimédia du clavier fonctionnent (pause, suivant…)
 
 **Panneaux web : Google Finance, Claude, ChatGPT**
 - Une icône chacun dans la barre latérale : le site s'ouvre à gauche, à côté de votre page
-- Les panneaux restent ouverts en arrière-plan (une réponse de Claude/ChatGPT continue de s'écrire)
+- Fermer un panneau détruit sa page (RAM libérée) ; il se rouvre à la même adresse. Une réponse de
+  Claude/ChatGPT en cours d'écriture s'affiche donc seulement si on laisse le panneau ouvert
 - Largeur réglable en tirant le bord droit du panneau ; boutons accueil, recharger, ouvrir en onglet
 - Ajoutez les vôtres dans Réglages > Panneaux web (WhatsApp Web, Discord, Notion…)
 - Vous restez connecté : les cookies sont partagés avec les onglets
@@ -210,7 +225,12 @@ install.ps1        Installation Windows (raccourcis, navigateur par défaut)
 uninstall.ps1      Désinstallation
 assets/nyx.ico     Icône
 src/
-├── main.rs        Fenêtre, onglets, mini-lecteur, musique, commandes
+├── main.rs        Fenêtre, onglets, mini-lecteur, panneaux, commandes
+├── lifecycle.rs   Arrière-plan, réouverture, Quitter, mise en veille
+├── music.rs       Lecteur musical unique, indépendant des fenêtres
+├── engine.rs      Moteur WebView2 partagé par toutes les pages
+├── power.rs       Économie de mémoire des pages cachées (Windows)
+├── diagnostics.rs Page « Diagnostic mémoire »
 ├── config.rs      Fichiers JSON : réglages, session, favoris, historique
 ├── instance.rs    Instance unique + ouverture des liens venant d'autres applis
 ├── adblock.rs     Bloqueur de pubs
@@ -224,6 +244,7 @@ src/
 └── ui/
     ├── ui.html    Interface : onglets, barre d'outils, barre latérale, panneaux
     ├── home.html  Page d'accueil
+    ├── memory.html Page « Diagnostic mémoire »
     ├── themes.js  Thèmes (partagés par l'interface et l'accueil)
     ├── tab.js     Injecté dans les pages : raccourcis, bouton Pop-up
     ├── player.js  Injecté dans le mini-lecteur : isole la vidéo

@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Diagnostic mémoire</title>
+<style>
+  :root { --accent: #ff2e63; --bg: #12121a; --card: #1d1d29; --text: #e8e8f0; --muted: #8a8aa0; --border: #2c2c3c; }
+  * { box-sizing: border-box; }
+  body { margin: 0 auto; max-width: 1100px; padding: 24px; background: var(--bg); color: var(--text); font: 14px "Segoe UI", system-ui, sans-serif; }
+  h1 { font-size: 20px; margin: 0 0 4px; } h2 { font-size: 15px; margin: 22px 0 8px; }
+  p { color: var(--muted); margin: 4px 0; }
+  #total { font-size: 34px; font-weight: 600; margin: 10px 0 0; font-variant-numeric: tabular-nums; }
+  table { width: 100%; border-collapse: collapse; background: var(--card); border: 1px solid var(--border); }
+  th, td { text-align: left; padding: 6px 10px; border-bottom: 1px solid var(--border); }
+  th { color: var(--muted); font-weight: 600; }
+  .n { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+  button { padding: 7px 14px; border: 1px solid var(--border); border-radius: 6px; background: var(--card); color: var(--text); cursor: pointer; }
+  button:hover { border-color: var(--accent); }
+</style>
+</head>
+<body>
+  <h1>Diagnostic mémoire</h1>
+  <p>Même mesure que la colonne « Mémoire » du Gestionnaire des tâches, relevée toutes les 2 secondes.</p>
+  <div id="total">…</div>
+  <p id="summary"></p>
+  <button id="copy">Copier le rapport</button>
+  <h2>Processus</h2>
+  <table><thead><tr><th>Rôle</th><th>Pages</th><th class="n">Mémoire</th><th class="n">Processeur</th><th class="n">PID</th></tr></thead><tbody id="processes"></tbody></table>
+  <h2>Pages créées par Nyx</h2>
+  <table><thead><tr><th>Type</th><th>Site</th><th>Fenêtre</th><th>Affichée</th><th>Mémoire cible</th><th>Gelée</th><th>Son</th></tr></thead><tbody id="views"></tbody></table>
+  <h2>Historique (toutes les 10 secondes, même depuis un autre onglet)</h2>
+  <table><thead><tr><th>Heure</th><th class="n">Total</th><th class="n">GPU</th><th class="n">Processeur</th><th>Pages (● affichée)</th></tr></thead><tbody id="history"></tbody></table>
+<script>/*NYX_THEMES*/</script>
+<script>
+const config = /*NYX_CONFIG*/null;
+if (config) nyxApplyTheme(config.theme, config.accent_color);
+document.body.style.background = 'var(--bg)';
+const $ = (s) => document.querySelector(s);
+const send = (msg) => window.ipc.postMessage(JSON.stringify(msg));
+const ROLES = { nyx: 'Nyx (Rust)', browser: 'Moteur principal', gpu: 'GPU', renderer: 'Page', utility: 'Service (réseau, son…)', other: 'Autre' };
+const ORDER = Object.keys(ROLES);
+const mb = (n) => n == null ? '?' : (n / 1048576).toLocaleString('fr-FR', { minimumFractionDigits: 1, maximumFractionDigits: 1 }) + ' Mo';
+const yes = (v) => v == null ? '?' : v ? 'oui' : 'non';
+let previous = new Map(), previousTime = 0, lastReport = '';
+const history = []; // du plus récent au plus ancien
+let lastHistory = 0;
+
+function fill(selector, rows) {
+  $(selector).replaceChildren(...rows.map((cells) => {
+    const tr = document.createElement('tr');
+    for (const [text, numeric] of cells) {
+      const td = document.createElement('td');
+      td.textContent = text;
+      if (numeric) td.className = 'n';
+      tr.append(td);
+    }
+    return tr;
+  }));
+}
+
+// Appelée par Rust avec chaque relevé
+window.nyxMemory = ({ views, processes = [], dataFolder }) => {
+  const now = performance.now();
+  processes.sort((a, b) => ORDER.indexOf(a.kind) - ORDER.indexOf(b.kind) || (b.private || 0) - (a.private || 0));
+  // Part d'un cœur utilisée depuis le relevé précédent
+  const cpu = (p) => previous.has(p.pid) && p.cpuMs != null
+    ? ((p.cpuMs - previous.get(p.pid)) / (now - previousTime) * 100).toFixed(1) + ' %' : '…';
+  const rows = processes.map(p => [
+    [ROLES[p.kind]], [p.kind === 'renderer' ? p.hosts.join(', ') || '(en réserve)' : ''], [mb(p.private), true], [cpu(p), true], [p.pid, true],
+  ]);
+  const total = processes.reduce((sum, p) => sum + (p.private || 0), 0);
+  if (processes.length && now - lastHistory > 9500) {
+    lastHistory = now;
+    const used = processes.reduce((sum, p) => sum + (previous.has(p.pid) ? p.cpuMs - previous.get(p.pid) : 0), 0);
+    history.unshift([
+      [new Date().toLocaleTimeString('fr-FR')], [mb(total), true], [mb(processes.find(p => p.kind === 'gpu')?.private), true],
+      [previousTime ? (used / (now - previousTime) * 100).toFixed(1) + ' %' : '…', true],
+      [views.filter(v => v.kind !== 'Interface').map(v => (v.visible ? '● ' : '') + (v.host || v.kind)).join(', ')],
+    ]);
+    history.length = Math.min(history.length, 60);
+    fill('#history', history);
+  }
+  previous = new Map(processes.map(p => [p.pid, p.cpuMs])); previousTime = now;
+  const engines = new Set(views.map(v => v.browserPid).filter(Boolean)).size;
+  const viewRows = views.map(v => [
+    [v.kind], [v.host || '—'], [v.window ?? '—'], [yes(v.visible)], [v.low == null ? '?' : v.low ? 'réduite' : 'normale'], [yes(v.suspended)], [yes(v.audio)],
+  ]);
+  const summary = `${views.length} pages · ${processes.length} processus · ${engines || '?'} moteur WebView2 · données : ${dataFolder || '?'}`;
+  $('#total').textContent = processes.length ? mb(total) : 'Mesure disponible sous Windows seulement';
+  $('#summary').textContent = summary;
+  fill('#processes', rows);
+  fill('#views', viewRows);
+  const text = (list) => list.map(r => r.map(c => c[0]).join(' | ')).join('\n');
+  lastReport = `Nyx — ${new Date().toLocaleString('fr-FR')}\nTotal : ${mb(total)}\n${summary}\n\n${text(rows)}\n\n${text(viewRows)}\n\n${text(history)}`;
+};
+$('#copy').onclick = () => navigator.clipboard.writeText(lastReport).then(() => {
+  $('#copy').textContent = 'Copié';
+  setTimeout(() => { $('#copy').textContent = 'Copier le rapport'; }, 1500);
+});
+// Page cachée : un relevé toutes les 10 s suffit pour l'historique
+let ticks = 0;
+const ask = () => { if (!document.hidden || ++ticks % 5 === 0) send({ cmd: 'memory_report' }); };
+ask(); setInterval(ask, 2000);
+</script>
+</body>
+</html>

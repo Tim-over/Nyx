@@ -7,18 +7,18 @@
 //! fonctionner avec `self.tabs`, `self.window`… sans savoir qu'il y a plusieurs fenêtres.
 
 use crate::config::{SavedTab, WindowState};
-use crate::{devtools, full_bounds, make_icon, window_theme, with_frameless, Browser, Tab, UserEvent, THEMES_JS, UI_HTML};
+use crate::{devtools, engine::Engine, full_bounds, make_icon, window_theme, with_frameless, Browser, Tab, UserEvent, THEMES_JS, UI_HTML};
 use serde_json::Value;
 use std::collections::HashMap;
 use tao::dpi::{LogicalPosition, LogicalSize, PhysicalPosition, PhysicalSize};
 use tao::event_loop::EventLoopWindowTarget;
 use tao::window::{Window, WindowBuilder};
-use wry::{http::Request, WebView, WebViewBuilder};
+use wry::{http::Request, WebView};
 
 /// Champs propres à une fenêtre (mêmes noms que dans `Browser`).
 pub struct WinSlot {
     pub key: u32,
-    pub window: Window,
+    // Webviews déclarées avant la fenêtre : Rust détruit les champs dans cet ordre
     pub ui: WebView,
     pub tabs: Vec<Tab>,
     pub active: usize,
@@ -27,8 +27,10 @@ pub struct WinSlot {
     pub panel_titles: HashMap<String, String>,
     pub dock: Option<devtools::Dock>,
     pub fullscreen: bool,
+    pub minimized: bool,
     pub infobar: Option<Value>,
     pub window_state: Option<WindowState>,
+    pub window: Window,
 }
 
 /// Où placer une nouvelle fenêtre.
@@ -42,9 +44,11 @@ pub enum Placement {
 }
 
 /// Crée une fenêtre Nyx et son interface. `key` identifie la fenêtre dans les messages.
+#[allow(clippy::too_many_arguments)]
 pub fn create_window(
     target: &EventLoopWindowTarget<UserEvent>,
     proxy: &tao::event_loop::EventLoopProxy<UserEvent>,
+    engine: &mut Engine,
     key: u32,
     accent: &str,
     theme: &str,
@@ -82,16 +86,26 @@ pub fn create_window(
 
     // Interface (onglets, barre d'outils…) : ses messages portent le numéro de la fenêtre
     let ui_proxy = proxy.clone();
-    let ui = WebViewBuilder::new()
+    let result = engine
+        .builder()
         .with_html(UI_HTML.replace("/*NYX_THEMES*/", THEMES_JS))
         .with_bounds(full_bounds(&window))
         .with_ipc_handler(move |req: Request<String>| {
             let _ = ui_proxy.send_event(UserEvent::Ui(key, req.into_body()));
         })
         .with_devtools(cfg!(debug_assertions))
-        .build_as_child(&window)
-        .ok()?;
-    Some((window, ui))
+        .build_as_child(&window);
+    match result {
+        Ok(ui) => {
+            engine.remember(&ui);
+            Some((window, ui))
+        }
+        Err(err) => {
+            eprintln!("Erreur de création de l'interface : {err}");
+            engine.forget();
+            None
+        }
+    }
 }
 
 impl Browser {
@@ -107,6 +121,7 @@ impl Browser {
         std::mem::swap(&mut self.panel_titles, &mut slot.panel_titles);
         std::mem::swap(&mut self.dock, &mut slot.dock);
         std::mem::swap(&mut self.fullscreen, &mut slot.fullscreen);
+        std::mem::swap(&mut self.minimized, &mut slot.minimized);
         std::mem::swap(&mut self.infobar, &mut slot.infobar);
         std::mem::swap(&mut self.window_state, &mut slot.window_state);
     }
@@ -145,8 +160,9 @@ impl Browser {
     pub fn open_window(&mut self, target: &EventLoopWindowTarget<UserEvent>, placement: Placement, tabs: Vec<Tab>) -> bool {
         let key = self.next_win_key;
         let cfg = self.current_config();
-        let Some((window, ui)) = create_window(target, &self.proxy, key, &cfg.accent_color, &cfg.theme, Some(&placement), Some(&self.window))
-        else {
+        let Some((window, ui)) = create_window(
+            target, &self.proxy, &mut self.engine, key, &cfg.accent_color, &cfg.theme, Some(&placement), Some(&self.window),
+        ) else {
             return false;
         };
         self.next_win_key += 1;
@@ -165,6 +181,7 @@ impl Browser {
             panel_titles: HashMap::new(),
             dock: None,
             fullscreen: false,
+            minimized: false,
             infobar: None,
             window_state,
         };
@@ -228,10 +245,12 @@ impl Browser {
         self.open_window(target, placement, vec![tab]);
     }
 
-    /// Ferme la fenêtre courante. Renvoie vrai si c'était la dernière (Nyx doit quitter).
-    pub fn close_current_window(&mut self) -> bool {
+    /// Ferme la fenêtre courante. Si c'était la dernière, Nyx passe en arrière-plan
+    /// (la musique continue) ; l'arrêt complet passe uniquement par la commande « quit ».
+    pub fn close_current_window(&mut self) {
         if self.others.is_empty() {
-            return true;
+            self.enter_background();
+            return;
         }
         self.close_popups();
         // Ses onglets restent rouvrables avec Ctrl+Maj+T
@@ -241,11 +260,13 @@ impl Browser {
             }
         }
         // Une autre fenêtre prend la place ; la fermée est détruite à la fin du bloc
-        let Some(mut slot) = self.others.pop() else { return true };
+        self.music.leave_window(self.win_key);
+        self.panel = None;
+        self.unload_closed_panels(); // retient leurs adresses
+        let Some(mut slot) = self.others.pop() else { return };
         self.swap_slot(&mut slot);
         drop(slot);
         self.save_session();
-        false
     }
 
     /// Onglets et position de chaque fenêtre secondaire (pour la session).

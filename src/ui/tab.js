@@ -157,12 +157,22 @@
   // Les sites « une seule page » (YouTube, Twitch…) changent d'adresse sans recharger :
   // on prévient Nyx pour que la barre d'adresse, l'historique et les favoris suivent.
   let lastUrl = location.href;
-  setInterval(() => {
+  const checkUrl = () => {
     if (location.href !== lastUrl) {
       lastUrl = location.href;
       send({ cmd: 'url_changed', url: lastUrl, title: document.title });
     }
-  }, 700);
+  };
+  // Le moteur signale lui-même le changement ; sinon (ancien moteur), vérification régulière
+  if (window.navigation && 'oncurrententrychange' in window.navigation) {
+    window.navigation.addEventListener('currententrychange', checkUrl);
+  } else {
+    setInterval(checkUrl, 700);
+  }
+
+  // Vidéo flottante (image dans l'image) : Nyx ne doit pas mettre cet onglet en veille
+  document.addEventListener('enterpictureinpicture', () => send({ cmd: 'pip', on: true }), true);
+  document.addEventListener('leavepictureinpicture', () => send({ cmd: 'pip', on: false }), true);
 
   // Plein écran (vidéo YouTube, Twitch…) : Nyx doit passer la fenêtre en plein écran,
   // sinon la vidéo ne remplit que la zone de la page.

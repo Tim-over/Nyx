@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 use tao::dpi::{LogicalSize, PhysicalPosition};
 use tao::event_loop::EventLoopWindowTarget;
 use tao::window::{Window, WindowBuilder};
-use wry::{http::Request, WebView, WebViewBuilder};
+use wry::{http::Request, WebView};
 
 const POPUP_HTML: &str = include_str!("ui/popup.html");
 const MENU_WIDTH: f64 = 270.0;
@@ -20,8 +20,9 @@ const FORM_SIZE: (f64, f64) = (380.0, 330.0);
 
 /// Fenêtre flottante ouverte (un seul à la fois).
 pub struct Popup {
-    pub window: Window,
+    // Webview avant fenêtre : Rust détruit les champs dans l'ordre de déclaration
     pub view: WebView,
+    pub window: Window,
     /// Sur quoi porte le menu / formulaire (ex. {"target":"sidebar","index":2}).
     pub context: Value,
 }
@@ -184,7 +185,9 @@ impl Browser {
             .replace("/*NYX_POPUP*/null", &data.to_string());
         let background = if crate::is_light_theme(&cfg.theme) { (250, 250, 252, 255) } else { (26, 26, 37, 255) };
         let proxy = self.proxy.clone();
-        let result = WebViewBuilder::new()
+        let result = self
+            .engine
+            .builder()
             .with_html(html)
             .with_background_color(background)
             .with_bounds(full_bounds(&window))
@@ -194,7 +197,10 @@ impl Browser {
             .build_as_child(&window);
         match result {
             Ok(view) => self.popup = Some(Popup { window, view, context: request.context }),
-            Err(err) => eprintln!("Erreur de la fenêtre flottante : {err}"),
+            Err(err) => {
+                eprintln!("Erreur de la fenêtre flottante : {err}");
+                self.engine.forget();
+            }
         }
     }
 
@@ -350,6 +356,7 @@ impl Browser {
             let id = format!("web-{i}");
             self.panel_views.remove(&id);
             self.panel_titles.remove(&id);
+            self.panel_urls.remove(&id);
             if self.panel.as_deref() == Some(id.as_str()) {
                 self.ensure_panel_view(&id);
                 self.layout();
@@ -382,6 +389,7 @@ impl Browser {
             // Les numéros des panneaux suivants changent : on repart de zéro pour eux.
             self.panel_views.retain(|id, _| !id.starts_with("web-"));
             self.panel_titles.retain(|id, _| !id.starts_with("web-"));
+            self.panel_urls.clear();
             if self.panel.as_deref().is_some_and(|p| p.starts_with("web-")) {
                 let _ = self.ui.evaluate_script("nyx.togglePanel(null)");
             }
